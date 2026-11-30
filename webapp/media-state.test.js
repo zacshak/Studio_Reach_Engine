@@ -393,34 +393,48 @@ test('Accepted view sorts A-Z, newest added or oldest added, and remembers the c
   assert.deepEqual(order(), [2, 3, 1]);                       // back to A-Z
 });
 
-test('Replies view lists replies with status, opens one with both mails and Steam link, and goes back', async () => {
-  const replies = [
-    { reply_id: '<r2@x.co>', appid: 7, game_name: 'FixIt', mailbox: 'meshak@xrevise.cc', from_name: 'Michal', from_addr: 'dev@x.co',
-      subject: 'Re: FixIt', received_at: '2026-11-19T14:32:54Z', status: 'unread', body: 'Send me your portfolio.',
-      our_subject: 'FixIt: chain bonuses?', our_body: 'hey WilDanger Studio, what if mods chained?', our_sent_at: '2026-11-12T12:30:34Z' },
-    { reply_id: '<r1@y.co>', appid: 8, game_name: 'Spellout', mailbox: 'meshak@zacgamedev.com', from_name: '', from_addr: 'g@y.co',
-      subject: 'Re: Spellout', received_at: '2026-11-17T06:30:46Z', status: 'replied', body: 'Thanks but no.',
-      our_subject: 'Spellout', our_body: null, our_sent_at: null }];
+// Conversations as /api/replies returns them (worker.conversations): one per game, messages in order.
+const msg = (reply_id, direction, received_at, status, body, from_name = 'Michal', from_addr = 'dev@x.co') =>
+  ({ reply_id, direction, received_at, status, body, from_name, from_addr, subject: 'Re: FixIt' });
+const CONVERSATIONS = [
+  { appid: 7, game_name: 'FixIt', mailbox: 'meshak@xrevise.cc', our_subject: 'FixIt: chain bonuses?',
+    our_body: 'hey WilDanger Studio, what if mods chained?', our_sent_at: '2026-11-12T12:30:34Z',
+    messages: [msg('<r1@x.co>', 'in', '2026-11-19T14:32:54Z', 'replied', 'Send me your portfolio.'),
+               msg('<f@me>', 'out', '2026-11-20T09:00:00Z', 'sent', 'Here it is: thaswinmeshak.com', 'Meshak', 'meshak@xrevise.cc'),
+               msg('<r2@x.co>', 'in', '2026-11-21T09:00:00Z', 'unread', 'Love the physicalAnim project.')] },
+  { appid: 8, game_name: 'Spellout', mailbox: 'meshak@zacgamedev.com', our_subject: 'Spellout', our_body: null, our_sent_at: null,
+    messages: [msg('<s1@y.co>', 'in', '2026-11-17T06:30:46Z', 'read', 'Thanks but tell me more.', '', 'g@y.co')] },
+  { appid: 9, game_name: 'Earthlings', mailbox: 'meshak@zacgamedev.com', our_subject: 'E', our_body: 'b', our_sent_at: null,
+    messages: [msg('<e1@z.co>', 'in', '2026-11-11T10:49:04Z', 'replied', 'Sure, send it.', 'Patrick', 'patrick@earthlings.land'),
+               msg('<e2@me>', 'out', '2026-11-12T10:00:00Z', 'sent', 'Portfolio attached', 'Meshak', 'meshak@zacgamedev.com')] }];
+const conversationsCopy = () => JSON.parse(JSON.stringify(CONVERSATIONS));
+
+test('Replies view shows one entry per conversation with its state, opens the whole thread in order, and goes back', async () => {
   const { run, elements } = fixture(async url => response(url === '/api/state' ? emptyState
-    : url === '/api/replies' ? { replies } : {}));
+    : url === '/api/replies' ? { conversations: conversationsCopy() } : {}));
   await run('load()');
   run("openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   let page = elements.get('#view').innerHTML;
-  assert.match(page, /2 replies · 1 unread/);
-  assert.match(page, /class="ritem unread"[\s\S]*FixIt[\s\S]*Send me your portfolio\./);
-  assert.match(page, /pill replied">Replied/);
+  assert.match(page, /3 conversations · 1 unread · 1 needs a reply/);
+  assert.equal((page.match(/class="ritem /g) || []).length, 3);                   // not one per message
+  assert.match(page, /class="ritem unread"[\s\S]*FixIt[\s\S]*3 messages[\s\S]*Michal: Love the physicalAnim project\./);
+  assert.match(page, /pill read">Needs reply<\/span>[\s\S]*Spellout/);
+  assert.match(page, /pill replied">Replied<\/span>[\s\S]*Earthlings[\s\S]*You: Portfolio attached/);
   assert.match(page, /Refresh replies/);
-  run(`showReply('<r2@x.co>')`);
+  run('showReply(7)');
   page = elements.get('#view').innerHTML;
   assert.match(page, /Back to replies/);
-  assert.match(page, /Their reply[\s\S]*Send me your portfolio\./);
-  assert.match(page, /Your message[\s\S]*what if mods chained\?/);
+  assert.match(page, /pill unread">Unread<\/span> · 3 messages after your pitch/);
+  // pitch, then their reply, your answer, their response, in that order
+  assert.match(page, /Your pitch[\s\S]*what if mods chained\?[\s\S]*rmsg theirs[\s\S]*Send me your portfolio\.[\s\S]*rmsg mine[\s\S]*Here it is[\s\S]*rmsg theirs unread[\s\S]*Love the physicalAnim/);
+  assert.match(page, /From You \(meshak@xrevise\.cc\)/);
   assert.match(page, /store\.steampowered\.com\/app\/7\//);
   run('closeReply()');
-  assert.match(elements.get('#view').innerHTML, /2 replies · 1 unread/);
-  run(`showReply('<r1@y.co>')`);
+  assert.match(elements.get('#view').innerHTML, /3 conversations/);
+  run('showReply(8)');
   assert.match(elements.get('#view').innerHTML, /your original mail was not found in Sent/);
+  assert.doesNotMatch(elements.get('#view').innerHTML, /Mark as read/);
 });
 
 test('dashboard times are shown in IST', async () => {
@@ -445,48 +459,52 @@ test('mailbox-style dates: time today, day and month this year, full date when o
   assert.equal(run(`fmtLong('2025-12-31T10:00:00Z', ${now})`), 'Wed, 31 Dec 2025, 15:30');
 });
 
-test('opened reply: Your message starts collapsed and unread replies get Mark as read', async () => {
-  const replies = [{ reply_id: '<u@x.co>', appid: 7, game_name: 'FixIt', mailbox: 'meshak@xrevise.cc', from_name: 'M',
-    from_addr: 'dev@x.co', subject: 'Re', received_at: '2026-11-19T14:32:54Z', status: 'unread', body: 'Hi',
-    our_subject: 'FixIt?', our_body: 'hey', our_sent_at: '2026-11-12T12:30:34Z' },
-    { reply_id: '<r@x.co>', appid: 8, game_name: 'Other', mailbox: 'a@b.co', from_name: '', from_addr: 'o@x.co',
-    subject: 'Re', received_at: '2026-11-18T10:00:00Z', status: 'read', body: 'Hello', our_subject: 'S', our_body: 'b', our_sent_at: null }];
+test('opened conversation: pitch starts collapsed and Mark as read clears every unread message at once', async () => {
   const calls = [];
   const fetch = async (url, options) => {
     if (url === '/api/act') { calls.push(JSON.parse(options.body)); return { ok: true, status: 200, json: async () => ({ ok: true }) }; }
-    return response(url === '/api/state' ? emptyState : url === '/api/replies' ? { replies } : {});
+    return response(url === '/api/state' ? emptyState : url === '/api/replies' ? { conversations: conversationsCopy() } : {});
   };
   const { run, elements } = fixture(fetch);
   await run('load()');
   run("openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  run(`showReply('<u@x.co>')`);
+  run('showReply(7)');
   let page = elements.get('#view').innerHTML;
-  assert.match(page, /<details class="rmsg ours" +ontoggle=/);              // collapsed: no "open"
+  assert.match(page, /<details class="rmsg mine ours" +ontoggle=/);          // collapsed: no "open"
   assert.match(page, /Mark as read/);
-  await run(`markReplyRead('<u@x.co>')`);
-  assert.deepEqual(calls.at(-1), { action: 'mark_reply_read', reply_id: '<u@x.co>' });
+  await run('markConversationRead(7)');
+  assert.deepEqual(calls.at(-1), { action: 'mark_conversation_read', appid: 7 });
   page = elements.get('#view').innerHTML;
   assert.doesNotMatch(page, /Mark as read/);
-  assert.match(page, /pill read">Read/);
+  assert.doesNotMatch(page, /rmsg theirs unread/);
+  assert.match(page, /pill read">Needs reply/);                                // read now, your turn
   run('oursOpen = true; renderedHTML = null; render()');
-  assert.match(elements.get('#view').innerHTML, /<details class="rmsg ours" open/);
-  run(`showReply('<r@x.co>')`);
-  assert.doesNotMatch(elements.get('#view').innerHTML, /Mark as read/);     // already read
+  assert.match(elements.get('#view').innerHTML, /<details class="rmsg mine ours" open/);
 });
 
-test('Replies tab badge shows only the unread count, before and after the list loads', async () => {
-  const replies = [{ reply_id: '<a>', appid: 1, status: 'unread', body: '' }, { reply_id: '<b>', appid: 2, status: 'read', body: '' },
-                   { reply_id: '<c>', appid: 3, status: 'replied', body: '' }];
+test('conversation state comes from the latest message', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  await run('load()');
+  const st = (msgs) => run(`convStatus(${JSON.stringify({ messages: msgs })})`);
+  assert.equal(st([{ direction: 'in', status: 'unread' }]), 'unread');
+  assert.equal(st([{ direction: 'in', status: 'read' }]), 'read');
+  assert.equal(st([{ direction: 'in', status: 'replied' }, { direction: 'out', status: 'sent' }]), 'replied');
+  assert.equal(st([{ direction: 'in', status: 'replied' }]), 'replied');
+  assert.equal(st([{ direction: 'in', status: 'replied' }, { direction: 'out', status: 'sent' }, { direction: 'in', status: 'read' }]), 'read');
+});
+
+test('Replies tab badge counts unread conversations, before and after the list loads', async () => {
   const badge = { textContent: '' };
-  const { run, ctx } = fixture(async url => response(url === '/api/state' ? { ...emptyState, repliesUnread: 1 } : { replies }));
+  const { run, ctx } = fixture(async url => response(url === '/api/state' ? { ...emptyState, repliesUnread: 1 }
+    : { conversations: conversationsCopy() }));
   ctx.document.querySelectorAll = sel => sel === '.tab' ? [{ dataset: { tab: 'replies' }, classList: { toggle() {} }, querySelector: () => badge }] : [];
   await run('load()');
   assert.equal(badge.textContent, 1);                       // from /api/state, list not loaded
   run("openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.equal(badge.textContent, 1);                       // from the loaded list: 1 of 3 unread
-  run("R[0].status = 'read'; render()");
+  assert.equal(badge.textContent, 1);                       // 1 of 3 conversations unread
+  run("R[0].messages[2].status = 'read'; render()");
   assert.equal(badge.textContent, 0);
 });
 

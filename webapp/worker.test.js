@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   approveStmt, VIEW_SQL, homeCounts, sql, updateJSON, REPLIES_SQL, repliesList, MARK_READ_SQL,
+  MARK_CONVERSATION_READ_SQL, conversations, conversationStatus,
 } from "./worker.js";
 import worker from "./worker.js";
 
@@ -330,18 +331,69 @@ test("public API does not require or set an authentication cookie", async () => 
   assert.equal(response.headers.get("set-cookie"), null);
 });
 
-test('replies list returns every stored reply with its game, newest first', async () => {
+test('replies list groups every message of a game into one conversation, in order', async () => {
   let asked;
-  const run = async (_env, stmts) => { asked = stmts; return [[
-    ['<r@x>', '7', 'FixIt', 'meshak@xrevise.cc', 'Michal', 'dev@x.co', 'Re: FixIt', '2026-11-19T14:32:54Z', 'unread',
-     'Send me your portfolio.', 'FixIt?', 'hey', '2026-11-12T12:30:34Z', '2026-11-22 10:00:00']]]; };
-  const result = await repliesList({}, run);
+  const row = (id, appid, when, status, body, direction, from = 'dev@x.co') => [id, String(appid), appid === 7 ? 'FixIt' : 'Other',
+    'meshak@xrevise.cc', direction === 'out' ? 'Meshak' : 'Michal', from, 'Re: FixIt', when, status, body,
+    direction === 'out' ? null : 'FixIt?', direction === 'out' ? null : 'hey', direction === 'out' ? null : '2026-11-12T12:30:34Z',
+    '2026-11-22 10:00:00', direction];
+  const run = async (_env, stmts) => { asked = stmts; return [[   // newest first, as REPLIES_SQL orders them
+    row('<r2@x>', 7, '2026-11-21T09:00:00Z', 'unread', 'Thanks, looking now.', 'in'),
+    row('<f@me>', 7, '2026-11-20T09:00:00Z', 'sent', 'Here is my portfolio', 'out', 'meshak@xrevise.cc'),
+    row('<o@x>', 8, '2026-11-19T15:00:00Z', 'read', 'Hello', null),          // legacy row: no direction
+    row('<r1@x>', 7, '2026-11-19T14:32:54Z', 'replied', 'Send me your portfolio.', 'in')]]; };
+  const { conversations: list } = await repliesList({}, run);
   assert.deepEqual(asked, [[REPLIES_SQL]]);
-  assert.match(REPLIES_SQL, /ORDER BY r\.received_at DESC/);
-  assert.deepEqual(result.replies[0], { reply_id: '<r@x>', appid: 7, game_name: 'FixIt', mailbox: 'meshak@xrevise.cc',
-    from_name: 'Michal', from_addr: 'dev@x.co', subject: 'Re: FixIt', received_at: '2026-11-19T14:32:54Z', status: 'unread',
-    body: 'Send me your portfolio.', our_subject: 'FixIt?', our_body: 'hey', our_sent_at: '2026-11-12T12:30:34Z',
-    updated_at: '2026-11-22 10:00:00' });
+  assert.match(REPLIES_SQL, /coalesce\(r\.direction,'in'\)/);
+  assert.deepEqual(list.map(c => c.appid), [7, 8]);                      // latest activity first
+  const fix = list[0];
+  assert.deepEqual(fix.messages.map(m => [m.reply_id, m.direction]), [['<r1@x>', 'in'], ['<f@me>', 'out'], ['<r2@x>', 'in']]);
+  assert.equal(fix.status, 'unread');
+  assert.equal(fix.unread, 1);
+  assert.equal(fix.our_body, 'hey');
+  assert.equal(fix.our_subject, 'FixIt?');
+  assert.equal(fix.last_direction, 'in');
+  assert.equal(list[1].messages[0].direction, 'in');
+  assert.equal(list[1].status, 'read');
+});
+
+test('conversation status follows the latest message', () => {
+  const m = (direction, status, when) => ({ direction, status, received_at: when });
+  assert.equal(conversationStatus([m('in', 'unread', '1')]), 'unread');
+  assert.equal(conversationStatus([m('in', 'read', '1')]), 'read');                         // your turn
+  assert.equal(conversationStatus([m('in', 'replied', '1'), m('out', 'sent', '2')]), 'replied');
+  assert.equal(conversationStatus([m('in', 'replied', '1')]), 'replied');                   // our answer not stored
+  assert.equal(conversationStatus([m('in', 'replied', '1'), m('out', 'sent', '2'), m('in', 'read', '3')]), 'read');
+  assert.equal(conversationStatus([m('in', 'read', '1'), m('out', 'sent', '2'), m('in', 'unread', '3')]), 'unread');
+  assert.equal(conversationStatus([m('in', 'unread', '1'), m('out', 'sent', '2')]), 'unread');   // still unread inbound
+  assert.deepEqual(conversations([]), []);
+});
+
+test('mark conversation read only changes unread studio messages of that game', () => {
+  assert.match(MARK_CONVERSATION_READ_SQL, /SET status='read', mark_read_pending=1/);
+  assert.match(MARK_CONVERSATION_READ_SQL, /WHERE appid=\? AND status='unread' AND coalesce\(direction,'in'\)='in'/);
+  assert.match(VIEW_SQL.repliesUnread, /count\(DISTINCT appid\)/);
+});
+
+test('mark conversation read refuses when nothing is unread and dispatches the mailbox job otherwise', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const [rows, expected] of [[[], 409], [[['<r@x>']], 200]]) {
+      const calls = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push(String(url));
+        if (String(url).includes('github')) return new Response(null, { status: 204 });
+        return Response.json({ results: [{ type: 'ok', response: { result: {
+          rows: rows.map(r => r.map(v => ({ type: 'text', value: v }))) } } }, { type: 'ok' }] });
+      };
+      const r = await worker.fetch(new Request('https://test/api/act', { method: 'POST',
+        body: JSON.stringify({ action: 'mark_conversation_read', appid: 7 }) }),
+        { TURSO_URL: 'libsql://example', TURSO_TOKEN: 'test', GH_PAT: 'x', GH_REPO: 'o/r' });
+      assert.equal(r.status, expected);
+      assert.equal(calls.some(u => u.includes('github')), expected === 200);
+      if (expected === 200) assert.deepEqual((await r.json()).marked, ['<r@x>']);
+    }
+  } finally { globalThis.fetch = original; }
 });
 
 test('mark read only changes an unread reply and queues it for the mailbox', () => {

@@ -318,8 +318,13 @@ must not come from our own mailbox or a delivery system (mailer-daemon, postmast
 Exchange, delivery reports). Studios often answer from another address (a personal address
 at the studio, a `+tag` dropped, a helpdesk), and those count. Each mailbox's INBOX **and**
 Spam/Junk folder are read: headers of everything since the oldest open send (at most 90
-days back) are fetched in bulk, read-only. The Replies view follows the same conversation
-(follow-ups and our later answers), and *Mark as read* also finds replies sitting in Spam.
+days back) are fetched in bulk, read-only. *Mark as read* also finds replies sitting in Spam.
+
+The **Replies view** shows one conversation per game: your pitch, then every message after it
+in order, the studio's (`direction='in'`) and your own answers in the same thread
+(`direction='out'`). Its state comes from the latest message: **Unread** (a studio message is
+unread), **Needs reply** (you've read it, your turn), **Replied** (you sent the last message).
+*Mark as read* marks the whole conversation read, here and in the mailbox.
 
 ---
 
