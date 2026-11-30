@@ -6,8 +6,10 @@ stores each reply in the thread (sender, date, subject, text), its status and th
 mail it answers:
   unread / read  the mailbox's own read flag on the reply (read with PEEK, never changed)
   replied        a mail to the studio's address in Sent after that reply
-Matching uses the same strict rule as reply detection (mailer._matches_reply): exact sender,
-our Message-ID in In-Reply-To/References, dated after the send. Read-only on the mailboxes.
+Matching uses the same rule as reply detection (mailer._matches_reply): our Message-ID (or a
+later message of the same conversation) in In-Reply-To/References, dated after the send, from
+any address other than our own mailbox or a delivery system; INBOX and Spam/Junk are read.
+Read-only on the mailboxes.
 """
 import email
 import hashlib
@@ -115,13 +117,75 @@ def our_message(raw):
 
 
 # -- IMAP mailboxes (app passwords, Microsoft) -----------------------------------------
-def _sent_folder(imap):
+# Header fields read for matching. Fetched in bulk with PEEK, so nothing is marked read.
+HEADER_FIELDS = "FROM DATE IN-REPLY-TO REFERENCES MESSAGE-ID CONTENT-TYPE"
+FETCH_CHUNK = 200
+# Studios answer late, but a reply to a months-old mail is not worth scanning every mailbox for.
+SCAN_WINDOW_DAYS = 90
+_LIST_LINE = re.compile(rb'\((?P<flags>[^)]*)\)\s+(?:"[^"]*"|NIL)\s+(?P<name>.+)', re.I)
+
+
+def _folders(imap):
+    """[(flags, name)] from LIST; name is as the server wrote it (quoted if needed)."""
     typ, folders = imap.list()
+    out = []
     for folder in (folders or []) if typ == "OK" else []:
-        match = re.match(rb'\([^)]*\\Sent\b[^)]*\)\s+(?:"[^"]*"|NIL)\s+(.+)', folder or b"", re.I)
+        match = _LIST_LINE.match(folder or b"")
         if match:
-            return match.group(1).decode("ascii")
+            out.append((match.group("flags").decode("ascii", "replace"),
+                        match.group("name").decode("ascii", "replace").strip()))
+    return out
+
+
+def _sent_folder(imap):
+    for flags, name in _folders(imap):
+        if re.search(r"\\Sent\b", flags, re.I):
+            return name
     return '"[Gmail]/Sent Mail"'
+
+
+def reply_folders(imap):
+    """Where replies can land: INBOX plus the spam folder (Gmail [Gmail]/Spam, Outlook
+    Junk Email), found by its \\Junk flag or, on servers without flags, by its name."""
+    junk = [name for flags, name in _folders(imap)
+            if re.search(r"\\Junk\b", flags, re.I)
+            or re.fullmatch(r'"?(\[Gmail\]/)?(Spam|Junk|Junk E-?mail|Bulk Mail)"?', name, re.I)]
+    return ["INBOX"] + [name for name in dict.fromkeys(junk) if name.strip('"').upper() != "INBOX"]
+
+
+def _numbers(data):
+    return data[0].split() if data and data[0] else []
+
+
+def header_index(imap, folders, since):
+    """[(folder, number, header bytes)] for every message on or after `since` (an IMAP date)
+    in each folder that opens. One SEARCH and a few bulk FETCHes per folder, read-only."""
+    rows = []
+    for folder in folders:
+        if imap.select(folder, readonly=True)[0] != "OK":
+            continue
+        typ, data = imap.search(None, "SINCE", since)
+        numbers = _numbers(data) if typ == "OK" else []
+        for start in range(0, len(numbers), FETCH_CHUNK):
+            chunk = numbers[start:start + FETCH_CHUNK]
+            typ, parts = imap.fetch(b",".join(chunk).decode("ascii"),
+                                    f"(BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")
+            if typ != "OK":
+                continue
+            for item in parts or []:
+                if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
+                    number = (item[0] or b"").split(b" ", 1)[0]
+                    if number.isdigit():
+                        rows.append((folder, number, item[1]))
+    return rows
+
+
+def earliest(started_ats, since, today=None):
+    """IMAP SINCE date covering every thread, but no further back than SCAN_WINDOW_DAYS."""
+    from datetime import datetime, timedelta
+    oldest = min(started_ats)
+    floor = (today or datetime.now(timezone.utc)).replace(tzinfo=None) - timedelta(days=SCAN_WINDOW_DAYS)
+    return since(max(oldest[:19], floor.strftime("%Y-%m-%d %H:%M:%S")))
 
 
 def _fetch(imap, number):
@@ -139,28 +203,82 @@ def _fetch(imap, number):
     return raw, b"\\Seen" in flags
 
 
-def _imap_thread(imap, sent_folder, appid, addr, message_id, started_at, matches, since):
-    imap.select("INBOX", readonly=True)
-    typ, data = imap.search(None, "FROM", f'"{addr}"', "SINCE", since(started_at))
-    candidates = []
-    for number in (data[0].split() if typ == "OK" and data and data[0] else []):
-        raw, read = _fetch(imap, number)
-        if raw:
-            candidates.append((raw, read))
-    if not candidates:
-        return [], None, []
-    imap.select(sent_folder, readonly=True)
-    typ, data = imap.search(None, "TO", f'"{addr}"', "SINCE", since(started_at))
-    sent = []
-    for number in (data[0].split() if typ == "OK" and data and data[0] else []):
-        raw, _ = _fetch(imap, number)
-        if raw:
-            sent.append(email.message_from_bytes(raw, policy=policy.default))
-    ours = next((m for m in sent if str(m.get("Message-ID") or "").strip() == message_id), None)
-    sent_ids = {str(m.get("Message-ID") or "").strip() for m in sent} - {""}
-    replies = _thread_replies(candidates, sent_ids, addr, message_id, started_at, matches)
-    later = [_when(m) for m in sent if m is not ours and _when(m)]
-    return replies, ours, later
+def _header(raw):
+    return email.message_from_bytes(raw or b"", policy=policy.default)
+
+
+def _mid(msg):
+    return str(msg.get("Message-ID") or "").strip()
+
+
+def _refs(msg):
+    return set(re.findall(r"<[^<>\s]+>", " ".join(
+        str(value) for name in ("In-Reply-To", "References") for value in msg.get_all(name, []))))
+
+
+def conversation(inbound, sent, addr, message_id, started_at, matches):
+    """Follow one outreach thread through pre-read headers.
+    inbound/sent: [(folder, number, header bytes)]. Returns (replies, ours, later): the inbound
+    entries that answer the thread (directly or as a follow-up, from any studio address), our
+    original message's entry, and our later messages in the thread (for the 'replied' status)."""
+    known = {message_id}
+    picked, later, ours = [], [], None
+    sent_parsed = [(entry, _header(entry[2])) for entry in sent]
+    for entry, msg in sent_parsed:
+        if _mid(msg) == message_id:
+            ours = entry
+    changed = True
+    while changed:
+        changed = False
+        for entry in inbound:
+            if any(entry is p for p in picked):
+                continue
+            if any(matches(entry[2], addr, ref, started_at) for ref in known):
+                picked.append(entry)
+                mid = _mid(_header(entry[2]))
+                if mid and mid not in known:
+                    known.add(mid)
+                changed = True
+        for entry, msg in sent_parsed:
+            mid = _mid(msg)
+            if entry is ours or any(entry is s for s in later):
+                continue
+            if _refs(msg) & known:
+                later.append(entry)
+                if mid:
+                    known.add(mid)
+                changed = True
+    return picked, ours, later
+
+
+def _imap_threads(imap, sent_folder, threads, matches, since):
+    """Replies of every thread in one mailbox, reading headers once per folder."""
+    started = [t[3] for t in threads if t[3]]
+    if not started:
+        return {}
+    window = earliest(started, since)
+    inbound = header_index(imap, reply_folders(imap), window)
+    sent = header_index(imap, [sent_folder], window)
+    found = {}
+    for appid, addr, message_id, started_at in threads:
+        replies, ours, later = conversation(inbound, sent, addr, message_id, started_at, matches)
+        if not replies:
+            continue
+        full = []
+        for folder, number, _headers in replies:
+            if imap.select(folder, readonly=True)[0] != "OK":
+                continue
+            raw, read = _fetch(imap, number)
+            if raw:
+                full.append((raw, read))
+        ours_msg = None
+        if ours is not None and not pipeline.stored_our_message(appid):
+            if imap.select(ours[0], readonly=True)[0] == "OK":
+                raw, _ = _fetch(imap, ours[1])
+                ours_msg = email.message_from_bytes(raw, policy=policy.default) if raw else None
+        later_dates = [_when(_header(entry[2])) for entry in later]
+        found[appid] = (full, ours_msg, [d for d in later_dates if d])
+    return found
 
 
 # -- shared ---------------------------------------------------------------------------
@@ -206,12 +324,11 @@ def sync_account(account, threads, *, matches, since, recipient, connect, log=pr
     try:
         account.imap_login(imap)
         sent_folder = _sent_folder(imap)
-        for appid, raw_email, message_id, started_at in threads:
-            addr = recipient(raw_email)
-            if not addr:
-                continue
-            replies, ours_msg, later = _imap_thread(imap, sent_folder, appid, addr, message_id,
-                                                    started_at, matches, since)
+        wanted = [(appid, recipient(raw_email), message_id, started_at)
+                  for appid, raw_email, message_id, started_at in threads]
+        wanted = [t for t in wanted if t[1]]
+        for appid, (replies, ours_msg, later) in _imap_threads(
+                imap, sent_folder, wanted, matches, since).items():
             for row in _rows_for(appid, account.email, replies, ours_msg, later):
                 pipeline.save_reply(row)
                 saved += 1
@@ -240,23 +357,34 @@ def mark_read(account, items, *, connect, log=print):
     imap = connect(account.imap)
     try:
         account.imap_login(imap)
-        if imap.select("INBOX")[0] != "OK":       # read-write: this is the one write we make
+        folders = reply_folders(imap)     # the reply may sit in Spam/Junk
+        if imap.select(folders[0])[0] != "OK":    # read-write: this is the one write we make
             raise RuntimeError("cannot open INBOX")
-        for reply_id, addr in items:
-            # Outlook ignores HEADER searches: find by sender, then match the Message-ID exactly.
-            typ, data = imap.search(None, "FROM", f'"{addr}"')
-            found = False
-            for number in (data[0].split() if typ == "OK" and data and data[0] else []):
-                typ, parts = imap.fetch(number, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
-                header = next((p[1] for p in parts or [] if isinstance(p, tuple)), b"")
-                msg = email.message_from_bytes(header or b"", policy=policy.default)
-                if str(msg.get("Message-ID") or "").strip() == reply_id:
-                    imap.store(number, "+FLAGS", "(\\Seen)")
-                    found = True
-            if found:
-                done.append(reply_id)
-            else:
-                log(f"  not found in {account.email}: {reply_id}")
+        pending = list(items)
+        for folder in folders:
+            if not pending:
+                break
+            if folder != folders[0] and imap.select(folder)[0] != "OK":
+                continue
+            left = []
+            for reply_id, addr in pending:
+                # Outlook ignores HEADER searches: find by sender, then match the Message-ID.
+                typ, data = imap.search(None, "FROM", f'"{addr}"')
+                found = False
+                for number in (data[0].split() if typ == "OK" and data and data[0] else []):
+                    typ, parts = imap.fetch(number, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+                    header = next((p[1] for p in parts or [] if isinstance(p, tuple)), b"")
+                    msg = email.message_from_bytes(header or b"", policy=policy.default)
+                    if str(msg.get("Message-ID") or "").strip() == reply_id:
+                        imap.store(number, "+FLAGS", "(\\Seen)")
+                        found = True
+                if found:
+                    done.append(reply_id)
+                else:
+                    left.append((reply_id, addr))
+            pending = left
+        for reply_id, _addr in pending:
+            log(f"  not found in {account.email}: {reply_id}")
     finally:
         try:
             imap.logout()

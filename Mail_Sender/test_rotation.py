@@ -105,6 +105,8 @@ class RotationTest(unittest.TestCase):
                 return ("OK", [b"0"])
             def search(self, *a):
                 return ("OK", [b""])
+            def list(self):
+                return ("OK", [b'(\\HasNoChildren) "/" INBOX'])
             def logout(self):
                 pass
         with patch.object(mailer.imaplib, "IMAP4_SSL", Imap), \
@@ -132,6 +134,8 @@ class RotationTest(unittest.TestCase):
                 return ("OK", [b"0"])
             def search(self, *a):
                 return ("OK", [b""])
+            def list(self):
+                return ("OK", [b'(\\HasNoChildren) "/" INBOX'])
             def logout(self):
                 pass
         return Imap, calls

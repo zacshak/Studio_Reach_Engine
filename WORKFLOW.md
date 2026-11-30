@@ -312,6 +312,15 @@ marked read). First new bounce notices are handled (see *Bounces* above), then
 verified replies to retained outgoing message IDs flip `Sent → Replied`. No mail is sent.
 Older sends without retained message IDs require manual confirmation.
 
+A reply is matched by its **thread**, not its sender: our outgoing Message-ID (unique per
+mail) must appear in its `In-Reply-To`/`References`, it must be dated after the send, and it
+must not come from our own mailbox or a delivery system (mailer-daemon, postmaster,
+Exchange, delivery reports). Studios often answer from another address (a personal address
+at the studio, a `+tag` dropped, a helpdesk), and those count. Each mailbox's INBOX **and**
+Spam/Junk folder are read: headers of everything since the oldest open send (at most 90
+days back) are fetched in bulk, read-only. The Replies view follows the same conversation
+(follow-ups and our later answers), and *Mark as read* also finds replies sitting in Spam.
+
 ---
 
 ## Cold-mail templates (in R2)
