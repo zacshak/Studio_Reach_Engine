@@ -135,25 +135,66 @@ export const VIEW_SQL = {
   // researched studio socials (X, LinkedIn, Instagram, Discord, Website), shown as links on cards and replies
   socials: "SELECT appid, Socials_Data FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Drafted','Scheduled','Sent','Replied') AND coalesce(Socials_Data,'') NOT IN ('','{}') ORDER BY appid",
   // Replies tab badge: replies still unread in their mailbox (and not marked read here)
-  repliesUnread: "SELECT count(*) FROM mail_replies WHERE status='unread'",
+  repliesUnread: "SELECT count(DISTINCT appid) FROM mail_replies WHERE status='unread' AND coalesce(direction,'in')='in'",
 };
 
-// Replies view: every stored studio reply with the outreach mail it answers (mail_replies is
-// filled by Mail_Sender/replies.py in the nightly reply check and the Refresh button's run).
+// Replies view: one conversation per game, every message in order (mail_replies is filled by
+// Mail_Sender/replies.py in the nightly reply check and the Refresh button's run). direction:
+// 'in' = the studio's message, 'out' = ours later in the thread; our_* is the outreach mail.
 export const REPLIES_SQL = `SELECT r.reply_id, r.appid, s.game_name, r.mailbox, r.from_name, r.from_addr,
-  r.subject, r.received_at, r.status, r.body, r.our_subject, r.our_body, r.our_sent_at, r.updated_at
+  r.subject, r.received_at, r.status, r.body, r.our_subject, r.our_body, r.our_sent_at, r.updated_at,
+  coalesce(r.direction,'in')
   FROM mail_replies r LEFT JOIN scrape_tracker s ON s.appid=r.appid
   ORDER BY r.received_at DESC, r.reply_id`;
 const REPLY_FIELDS = ['reply_id', 'appid', 'game_name', 'mailbox', 'from_name', 'from_addr', 'subject',
-  'received_at', 'status', 'body', 'our_subject', 'our_body', 'our_sent_at', 'updated_at'];
+  'received_at', 'status', 'body', 'our_subject', 'our_body', 'our_sent_at', 'updated_at', 'direction'];
 
 export const MARK_READ_SQL = "UPDATE mail_replies SET status='read', mark_read_pending=1, " +
   "updated_at=CURRENT_TIMESTAMP WHERE reply_id=? AND status='unread' RETURNING reply_id";
+// Mark every unread message of one conversation read (here first, then in the mailbox).
+export const MARK_CONVERSATION_READ_SQL = "UPDATE mail_replies SET status='read', mark_read_pending=1, " +
+  "updated_at=CURRENT_TIMESTAMP WHERE appid=? AND status='unread' AND coalesce(direction,'in')='in' " +
+  "RETURNING reply_id";
+
+// Conversation state from its messages: unread (a studio message is unread), replied (we sent
+// the last message, or answered the latest studio message), otherwise read = waiting on us.
+export function conversationStatus(messages) {
+  const inbound = messages.filter(m => m.direction !== 'out');
+  if (inbound.some(m => m.status === 'unread')) return 'unread';
+  const last = messages.at(-1);
+  if (last?.direction === 'out' || inbound.at(-1)?.status === 'replied') return 'replied';
+  return 'read';
+}
+
+export function conversations(rows) {
+  const byGame = new Map();
+  for (const row of rows) {
+    if (!byGame.has(row.appid)) byGame.set(row.appid, []);
+    byGame.get(row.appid).push(row);
+  }
+  const time = m => Date.parse(m.received_at || '') || 0;
+  const list = [...byGame.entries()].map(([appid, msgs]) => {
+    msgs.sort((a, b) => time(a) - time(b) || String(a.reply_id).localeCompare(String(b.reply_id)));
+    const pitch = msgs.find(m => m.direction !== 'out' && m.our_body) || msgs.find(m => m.direction !== 'out') || msgs[0];
+    const last = msgs.at(-1);
+    return {
+      appid, game_name: pitch.game_name, mailbox: pitch.mailbox,
+      our_subject: pitch.our_subject, our_body: pitch.our_body, our_sent_at: pitch.our_sent_at,
+      status: conversationStatus(msgs),
+      unread: msgs.filter(m => m.direction !== 'out' && m.status === 'unread').length,
+      last_at: last.received_at, last_direction: last.direction,
+      messages: msgs.map(({ reply_id, direction, from_name, from_addr, subject, received_at, status, body }) =>
+        ({ reply_id, direction, from_name, from_addr, subject, received_at, status, body })),
+    };
+  });
+  return list.sort((a, b) => (Date.parse(b.last_at || '') || 0) - (Date.parse(a.last_at || '') || 0));
+}
 
 export async function repliesList(env, run = sql) {
   const [rows] = await run(env, [[REPLIES_SQL]]);
-  return { replies: rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
-    [k, k === 'appid' ? Number(row[i]) : row[i] ?? null]))) };
+  const replies = rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
+    [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
+  return { conversations: conversations(replies) };
 }
 
 // appid -> {X, LinkedIn, Instagram, Discord, Website} with only the saved http(s) links kept
@@ -326,6 +367,13 @@ async function act(env, body) {
       if (!changed.length) throw new Refused("That reply is not unread any more.");
       await dispatchWorkflow(env, "mark_read");   // sets the read flag in the mailbox
       break;
+    }
+    case "mark_conversation_read": { // Replies view: every unread studio message of one game
+      const appid = oneId(body);
+      const [changed] = await sql(env, [[MARK_CONVERSATION_READ_SQL, appid]]);
+      if (!changed.length) throw new Refused("Nothing unread in that conversation any more.");
+      await dispatchWorkflow(env, "mark_read");
+      return { ok: true, marked: changed.map(r => r[0]) };
     }
     case "trigger": { // fire a GHA workflow (send / draft / verify ...) on master
       if (body.workflow === 'send') await startSend(env, sql);

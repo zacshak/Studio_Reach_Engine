@@ -46,14 +46,18 @@ def text_of(msg):
         content = re.sub(r"(?is)<(script|style).*?</\1>", " ", content)
         content = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", content)
         content = html.unescape(re.sub(r"<[^>]+>", " ", content))
+    # Some clients put escaped markup in the text (e.g. "&lt;br/&gt;" or a literal "<br/>").
+    content = re.sub(r"(?i)<br\s*/?>", "\n", html.unescape(content) if "&lt;br" in content.lower() else content)
     return content.replace("\r", "")
 
 
 def reply_text(msg):
     """The new part of a reply: everything above the quoted earlier message."""
-    lines = []
-    for line in text_of(msg).split("\n"):
-        if _QUOTE.match(line):
+    lines, all_lines = [], text_of(msg).split("\n")
+    for i, line in enumerate(all_lines):
+        # Gmail and others wrap a long "On <date>, <name> <addr> wrote:" over two lines.
+        joined = line.rstrip() + " " + all_lines[i + 1].strip() if i + 1 < len(all_lines) else line
+        if _QUOTE.match(line) or (line.lstrip().startswith(("On ", "Le ", "Am ", "El ")) and _QUOTE.match(joined)):
             break
         lines.append(line.rstrip())
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
@@ -277,12 +281,30 @@ def _imap_threads(imap, sent_folder, threads, matches, since):
                 raw, _ = _fetch(imap, ours[1])
                 ours_msg = email.message_from_bytes(raw, policy=policy.default) if raw else None
         later_dates = [_when(_header(entry[2])) for entry in later]
-        found[appid] = (full, ours_msg, [d for d in later_dates if d])
+        later_raws = []
+        for folder, number, _headers in later:
+            if imap.select(folder, readonly=True)[0] == "OK":
+                raw, _ = _fetch(imap, number)
+                if raw:
+                    later_raws.append(raw)
+        found[appid] = (full, ours_msg, [d for d in later_dates if d], later_raws)
     return found
 
 
 # -- shared ---------------------------------------------------------------------------
-def _rows_for(appid, mailbox, replies, ours_msg, later_sends):
+def sent_row(appid, mailbox, raw):
+    """One of our own later messages in the conversation (direction 'out')."""
+    msg = email.message_from_bytes(raw, policy=policy.default)
+    name, addr = _sender(msg)
+    reply_id = _mid(msg) or "sha256:" + hashlib.sha256(raw).hexdigest()
+    return dict(reply_id=reply_id, appid=int(appid), mailbox=mailbox, from_name=name or None,
+                from_addr=(addr or mailbox).lower(), subject=str(msg.get("Subject") or ""),
+                received_at=_iso(_when(msg)), body=reply_text(msg), status="sent",
+                our_subject=None, our_body=None, our_sent_at=None, direction="out")
+
+
+def _rows_for(appid, mailbox, replies, ours_msg, later_sends, later_raws=()):
+    """Rows for one conversation: the studio's messages, then our own later messages."""
     stored = pipeline.stored_our_message(appid)
     ours = stored or (our_message(ours_msg.as_bytes()) if ours_msg is not None else None)
     rows = []
@@ -290,6 +312,8 @@ def _rows_for(appid, mailbox, replies, ours_msg, later_sends):
         when = _when(email.message_from_bytes(raw, policy=policy.default))
         replied = bool(when and any(sent > when for sent in later_sends))
         rows.append(reply_row(appid, mailbox, raw, read, replied, ours))
+    if rows:   # our follow-ups only matter once the studio has answered
+        rows += [sent_row(appid, mailbox, raw) for raw in later_raws]
     return rows
 
 
@@ -303,7 +327,7 @@ def sync_account(account, threads, *, matches, since, recipient, connect, log=pr
             ours = gmail_api.find_message_id(account.email, message_id) if addr else None
             if not ours:
                 continue
-            candidates, later, sent_ids, ours_msg = [], [], set(), None
+            candidates, later, sent_ids, ours_msg, later_raws = [], [], set(), None, []
             for m in gmail_api.thread_messages(account.email, ours["threadId"]):
                 raw = gmail_api.get_raw(account.email, m["id"])
                 parsed = email.message_from_bytes(raw, policy=policy.default)
@@ -311,12 +335,13 @@ def sync_account(account, threads, *, matches, since, recipient, connect, log=pr
                     ours_msg = parsed
                 elif "SENT" in m["labelIds"]:
                     sent_ids.add(str(parsed.get("Message-ID") or "").strip())
+                    later_raws.append(raw)
                     if _when(parsed):
                         later.append(_when(parsed))
                 else:
                     candidates.append((raw, "UNREAD" not in m["labelIds"]))
             replies = _thread_replies(candidates, sent_ids - {""}, addr, message_id, started_at, matches)
-            for row in _rows_for(appid, account.email, replies, ours_msg, later):
+            for row in _rows_for(appid, account.email, replies, ours_msg, later, later_raws):
                 pipeline.save_reply(row)
                 saved += 1
         return saved
@@ -327,9 +352,9 @@ def sync_account(account, threads, *, matches, since, recipient, connect, log=pr
         wanted = [(appid, recipient(raw_email), message_id, started_at)
                   for appid, raw_email, message_id, started_at in threads]
         wanted = [t for t in wanted if t[1]]
-        for appid, (replies, ours_msg, later) in _imap_threads(
+        for appid, (replies, ours_msg, later, later_raws) in _imap_threads(
                 imap, sent_folder, wanted, matches, since).items():
-            for row in _rows_for(appid, account.email, replies, ours_msg, later):
+            for row in _rows_for(appid, account.email, replies, ours_msg, later, later_raws):
                 pipeline.save_reply(row)
                 saved += 1
     finally:

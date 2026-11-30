@@ -97,15 +97,16 @@ class RepliesTest(unittest.TestCase):
         self.assertEqual(self.rows()["<reply.1@game.test>"]["status"], "read")
         self.sync(self.server([(REPLY, True)], [(OUR_MAIL, True), (FOLLOW_UP, True)]))
         rows = self.rows()
-        self.assertEqual(len(rows), 1)                           # same reply updated, not duplicated
+        self.assertEqual(set(rows), {"<reply.1@game.test>", "<followup@studio.test>"})   # not duplicated
         self.assertEqual(rows["<reply.1@game.test>"]["status"], "replied")
+        self.assertEqual(rows["<followup@studio.test>"]["direction"], "out")
 
     def test_a_follow_up_reply_in_the_conversation_is_stored_too(self):
         n = self.sync(self.server([(REPLY, True), (SECOND, False), (UNRELATED, False)],
                                   [(OUR_MAIL, True), (FOLLOW_UP, True)]))
-        self.assertEqual(n, 2)
+        self.assertEqual(n, 3)
         rows = self.rows()
-        self.assertEqual(set(rows), {"<reply.1@game.test>", "<reply.2@game.test>"})
+        self.assertEqual(set(rows), {"<reply.1@game.test>", "<followup@studio.test>", "<reply.2@game.test>"})
         self.assertEqual(rows["<reply.2@game.test>"]["received_at"], "2026-11-21T09:00:00Z")   # UTC
         self.assertEqual(rows["<reply.2@game.test>"]["status"], "unread")
         self.assertEqual(rows["<reply.1@game.test>"]["status"], "replied")
@@ -162,6 +163,77 @@ class RepliesTest(unittest.TestCase):
                                  connect=lambda h: imap, log=logged.append)
         self.assertEqual(done, [])
         self.assertEqual(len(logged), 1)
+
+    def test_whole_conversation_is_stored_in_order_with_directions(self):
+        """Pitch -> their reply -> our answer -> their response -> our second answer."""
+        second_answer = mail(f"Meshak <{ME}>", "dev@game.test", "Re: Re: FixIt", "Sun, 22 Nov 2026 09:00:00 +0000",
+                             "Great, talk soon.\r\n\r\nOn Sat, Michal wrote:\r\n> Thanks", "<second.answer@studio.test>",
+                             "<reply.2@game.test>", "<ours.sre.1@studio.test> <reply.1@game.test> <followup@studio.test> <reply.2@game.test>")
+        unrelated_sent = mail(f"Meshak <{ME}>", "someone@else.test", "Other", "Sat, 21 Nov 2026 09:00:00 +0000",
+                              "unrelated", "<unrelated.out@studio.test>")
+        self.sync(self.server([(REPLY, True), (SECOND, False)],
+                              [(OUR_MAIL, True), (FOLLOW_UP, True), (unrelated_sent, True), (second_answer, True)]))
+        rows = sorted(self.rows().values(), key=lambda r: r["received_at"])
+        self.assertEqual([(r["direction"], r["reply_id"]) for r in rows], [
+            ("in", "<reply.1@game.test>"), ("out", "<followup@studio.test>"),
+            ("in", "<reply.2@game.test>"), ("out", "<second.answer@studio.test>")])
+        out = rows[-1]
+        self.assertEqual((out["status"], out["from_addr"], out["mailbox"]), ("sent", ME, ME))
+        self.assertEqual(out["body"], "Great, talk soon.")             # quoted part trimmed
+        self.assertIsNone(out["our_body"])
+        self.assertEqual(rows[2]["status"], "replied")                   # we answered their 2nd mail
+        self.assertEqual(mailer.pipeline.stored_our_message(7)[0], "FixIt: chain bonuses?")
+
+    def test_our_nudge_without_any_studio_reply_stores_nothing(self):
+        nudge = mail(f"Meshak <{ME}>", "dev@game.test", "Re: FixIt", "Sat, 14 Nov 2026 09:00:00 +0000",
+                     "Just bumping this", "<nudge@studio.test>", OURS)
+        self.assertEqual(self.sync(self.server([(UNRELATED, False)], [(OUR_MAIL, True), (nudge, True)])), 0)
+        self.assertEqual(self.rows(), {})
+
+    def test_our_own_messages_are_never_queued_for_mark_read(self):
+        self.sync(self.server([(REPLY, False)], [(OUR_MAIL, True), (FOLLOW_UP, True)]))
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE mail_replies SET mark_read_pending=1")
+            conn.commit()
+        self.assertEqual([r[0] for r in mailer.pipeline.replies_to_mark_read()], ["<reply.1@game.test>"])
+
+    def test_an_existing_table_without_direction_is_migrated_and_keeps_its_rows(self):
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("DROP TABLE mail_replies")
+            conn.execute("CREATE TABLE mail_replies (reply_id TEXT PRIMARY KEY, appid INTEGER NOT NULL, "
+                         "mailbox TEXT NOT NULL, from_name TEXT, from_addr TEXT, subject TEXT, received_at TEXT, "
+                         "body TEXT, status TEXT NOT NULL DEFAULT 'unread', our_subject TEXT, our_body TEXT, "
+                         "our_sent_at TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                         "mark_read_pending INTEGER NOT NULL DEFAULT 0)")
+            conn.execute("INSERT INTO mail_replies (reply_id, appid, mailbox, status) VALUES ('<old@x>', 7, ?, 'read')", (ME,))
+            conn.commit()
+        with patch.object(mailer.pipeline, "_ensured", False):
+            mailer.pipeline.init_tracker()
+        row = self.rows()["<old@x>"]
+        self.assertEqual((row["direction"], row["status"]), ("in", "read"))
+
+    def test_escaped_or_literal_line_break_markup_becomes_new_lines(self):
+        for markup in (b"Hi Meshak,<br/><br/>Thanks for reaching out!", b"Hi Meshak,&lt;br/&gt;&lt;br /&gt;Thanks for reaching out!"):
+            with self.subTest(markup=markup):
+                msg = REPLY.replace(b"Hey Meshak,\r\n\r\nSend me your portfolio.", markup)
+                self.sync(self.server([(msg, False)], [(OUR_MAIL, True)]))
+                body = self.rows()["<reply.1@game.test>"]["body"]
+                self.assertNotIn("br", body)
+                self.assertEqual(body.split("\n")[0], "Hi Meshak,")
+                self.assertIn("Thanks for reaching out!", body)
+
+    def test_quote_header_wrapped_over_two_lines_is_trimmed(self):
+        body = (b"S1 studio reply 1: send me your portfolio\r\n\r\nOn Mon, 30 Nov 2026 at 11:46, Meshak Zac <me@studio.test>\r\n"
+                b"wrote:\r\n\r\n> S1 pitch: hey studio\r\n")
+        msg = REPLY.replace(b"Hey Meshak,\r\n\r\nSend me your portfolio.\r\n\r\nOn Thu, 12 Nov 2026, Meshak wrote:\r\n> hey WilDanger Studio,\r\n", body)
+        self.sync(self.server([(msg, False)], [(OUR_MAIL, True)]))
+        self.assertEqual(self.rows()["<reply.1@game.test>"]["body"], "S1 studio reply 1: send me your portfolio")
+
+    def test_a_line_that_merely_starts_with_on_is_kept(self):
+        body = b"On second thought, yes!\r\nWe would love to chat.\r\n"
+        msg = REPLY.replace(b"Hey Meshak,\r\n\r\nSend me your portfolio.\r\n\r\nOn Thu, 12 Nov 2026, Meshak wrote:\r\n> hey WilDanger Studio,\r\n", body)
+        self.sync(self.server([(msg, False)], [(OUR_MAIL, True)]))
+        self.assertEqual(self.rows()["<reply.1@game.test>"]["body"], "On second thought, yes!\nWe would love to chat.")
 
     def test_html_only_reply_becomes_text(self):
         msg = REPLY.replace(b"Content-Type: text/plain", b"Content-Type: text/html").replace(

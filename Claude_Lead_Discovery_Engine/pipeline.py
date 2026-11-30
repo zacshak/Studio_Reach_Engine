@@ -180,9 +180,10 @@ _MAIL_SEND_LOG_SCHEMA = """(
     sent_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )"""
 
-# Replies a studio sent to our outreach, for the dashboard's Replies view. One row per reply
-# message (reply_id = its Message-ID). status: unread / read (the mailbox's read flag) or
-# replied (we mailed the studio after this reply). our_* is the outreach mail it answers.
+# The conversation after our outreach, for the dashboard's Replies view. One row per message
+# (reply_id = its Message-ID): direction 'in' = the studio's message, 'out' = our own later
+# message in the same thread. status of an 'in' row: unread / read (the mailbox's read flag)
+# or replied (we mailed after it); 'out' rows are 'sent'. our_* is the outreach mail.
 _MAIL_REPLIES_SCHEMA = """(
     reply_id     TEXT PRIMARY KEY,
     appid        INTEGER NOT NULL,
@@ -197,7 +198,8 @@ _MAIL_REPLIES_SCHEMA = """(
     our_body     TEXT,
     our_sent_at  TEXT,
     updated_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    mark_read_pending INTEGER NOT NULL DEFAULT 0
+    mark_read_pending INTEGER NOT NULL DEFAULT 0,
+    direction    TEXT NOT NULL DEFAULT 'in'
 )"""
 
 # tracker columns seeded from newly_added (the rest are filled by the scraper)
@@ -492,6 +494,9 @@ def init_tracker():
         if "mark_read_pending" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
             # set by the dashboard's Mark as read; cleared once the mailbox has the read flag
             conn.execute("ALTER TABLE mail_replies ADD COLUMN mark_read_pending INTEGER NOT NULL DEFAULT 0")
+        if "direction" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
+            # 'in' = the studio's message, 'out' = ours later in the same thread
+            conn.execute("ALTER TABLE mail_replies ADD COLUMN direction TEXT NOT NULL DEFAULT 'in'")
         conn.execute("CREATE INDEX IF NOT EXISTS mail_send_log_sender_time "
                      "ON mail_send_log(sender, sent_at)")
         # Column order is not a contract. Preserve additive columns, indexes and triggers.
@@ -1122,16 +1127,18 @@ def stored_our_message(appid):
     _ensure()
     with closing(_ro()) as conn:
         return conn.execute("SELECT our_subject, our_body, our_sent_at FROM mail_replies "
-                            "WHERE appid=? AND our_body IS NOT NULL LIMIT 1",
+                            "WHERE appid=? AND direction='in' AND our_body IS NOT NULL LIMIT 1",
                             (int(appid),)).fetchone()
 
 
 def save_reply(reply):
-    """Insert or refresh one reply (dict with the mail_replies columns)."""
+    """Insert or refresh one message of a conversation (dict with the mail_replies columns;
+    direction defaults to 'in')."""
     _ensure()
     cols = ("reply_id", "appid", "mailbox", "from_name", "from_addr", "subject", "received_at",
-            "body", "status", "our_subject", "our_body", "our_sent_at")
+            "body", "status", "our_subject", "our_body", "our_sent_at", "direction")
     values = [reply.get(c) for c in cols]
+    values[-1] = values[-1] or "in"
     # A reply marked read on the dashboard stays read until the mailbox catches up.
     updates = ", ".join(f"{c}=excluded.{c}" for c in cols[1:] if c != "status")
     updates += (", status=CASE WHEN mail_replies.mark_read_pending=1 AND excluded.status='unread' "
@@ -1148,7 +1155,7 @@ def replies_to_mark_read():
     _ensure()
     with closing(_ro()) as conn:
         return conn.execute("SELECT reply_id, mailbox, from_addr FROM mail_replies "
-                            "WHERE mark_read_pending=1 ORDER BY mailbox").fetchall()
+                            "WHERE mark_read_pending=1 AND direction='in' ORDER BY mailbox").fetchall()
 
 
 def reply_marked_read(reply_id):
