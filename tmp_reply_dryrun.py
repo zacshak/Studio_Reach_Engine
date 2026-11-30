@@ -117,4 +117,27 @@ for box in json.loads(os.environ["CHAIN_BOXES"]):
             "thread": [f"{r.get('direction', 'in')}:{r['status']}:{(r['body'] or '')[:45]}" for r in msgs],
         }
 report["synthetic"] = synthetic
+
+# 3) Diagnostics for the Outlook chain: what the scan sees for the tagged messages.
+diag = []
+account = by.get("meshak@xrevise.cc")
+if account is not None:
+    imap = mailer._imap_connect(account.imap)
+    try:
+        account.imap_login(imap)
+        diag.append(["folders", replies._folders(imap)[:12], "reply_folders", replies.reply_folders(imap)])
+        sent_folder = replies._sent_folder(imap)
+        for folder in replies.reply_folders(imap) + [sent_folder]:
+            idx = replies.header_index(imap, [folder], "29-Nov-2026")
+            for f, n, raw in idx:
+                m = email.message_from_bytes(raw, policy=policy.default)
+                imap.select(f, readonly=True)
+                typ, parts = imap.fetch(n.decode() if isinstance(n, bytes) else n, "(BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
+                subj = next((p[1] for p in parts or [] if isinstance(p, tuple)), b"").decode(errors="replace")
+                if TAG in subj and "S4" in subj:
+                    diag.append([f, subj.strip()[:60], str(m.get("From")), str(m.get("Date")), str(m.get("Message-ID")),
+                                 str(m.get("In-Reply-To")), str(m.get("References"))[:300]])
+    finally:
+        imap.logout()
+report["diag_s4"] = diag
 print("DRYRUN_REPORT " + json.dumps(report, default=str))
