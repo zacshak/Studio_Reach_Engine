@@ -46,6 +46,8 @@ def text_of(msg):
         content = re.sub(r"(?is)<(script|style).*?</\1>", " ", content)
         content = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", content)
         content = html.unescape(re.sub(r"<[^>]+>", " ", content))
+    # Some clients put escaped markup in the text (e.g. "&lt;br/&gt;" or a literal "<br/>").
+    content = re.sub(r"(?i)<br\s*/?>", "\n", html.unescape(content) if "&lt;br" in content.lower() else content)
     return content.replace("\r", "")
 
 

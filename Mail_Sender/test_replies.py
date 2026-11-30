@@ -212,6 +212,16 @@ class RepliesTest(unittest.TestCase):
         row = self.rows()["<old@x>"]
         self.assertEqual((row["direction"], row["status"]), ("in", "read"))
 
+    def test_escaped_or_literal_line_break_markup_becomes_new_lines(self):
+        for markup in (b"Hi Meshak,<br/><br/>Thanks for reaching out!", b"Hi Meshak,&lt;br/&gt;&lt;br /&gt;Thanks for reaching out!"):
+            with self.subTest(markup=markup):
+                msg = REPLY.replace(b"Hey Meshak,\r\n\r\nSend me your portfolio.", markup)
+                self.sync(self.server([(msg, False)], [(OUR_MAIL, True)]))
+                body = self.rows()["<reply.1@game.test>"]["body"]
+                self.assertNotIn("br", body)
+                self.assertEqual(body.split("\n")[0], "Hi Meshak,")
+                self.assertIn("Thanks for reaching out!", body)
+
     def test_html_only_reply_becomes_text(self):
         msg = REPLY.replace(b"Content-Type: text/plain", b"Content-Type: text/html").replace(
             b"Send me your portfolio.", b"<p>Send me your <b>portfolio</b>.</p>")
