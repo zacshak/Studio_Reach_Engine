@@ -222,6 +222,19 @@ class RepliesTest(unittest.TestCase):
                 self.assertEqual(body.split("\n")[0], "Hi Meshak,")
                 self.assertIn("Thanks for reaching out!", body)
 
+    def test_quote_header_wrapped_over_two_lines_is_trimmed(self):
+        body = (b"S1 studio reply 1: send me your portfolio\r\n\r\nOn Mon, 30 Nov 2026 at 11:46, Meshak Zac <me@studio.test>\r\n"
+                b"wrote:\r\n\r\n> S1 pitch: hey studio\r\n")
+        msg = REPLY.replace(b"Hey Meshak,\r\n\r\nSend me your portfolio.\r\n\r\nOn Thu, 12 Nov 2026, Meshak wrote:\r\n> hey WilDanger Studio,\r\n", body)
+        self.sync(self.server([(msg, False)], [(OUR_MAIL, True)]))
+        self.assertEqual(self.rows()["<reply.1@game.test>"]["body"], "S1 studio reply 1: send me your portfolio")
+
+    def test_a_line_that_merely_starts_with_on_is_kept(self):
+        body = b"On second thought, yes!\r\nWe would love to chat.\r\n"
+        msg = REPLY.replace(b"Hey Meshak,\r\n\r\nSend me your portfolio.\r\n\r\nOn Thu, 12 Nov 2026, Meshak wrote:\r\n> hey WilDanger Studio,\r\n", body)
+        self.sync(self.server([(msg, False)], [(OUR_MAIL, True)]))
+        self.assertEqual(self.rows()["<reply.1@game.test>"]["body"], "On second thought, yes!\nWe would love to chat.")
+
     def test_html_only_reply_becomes_text(self):
         msg = REPLY.replace(b"Content-Type: text/plain", b"Content-Type: text/html").replace(
             b"Send me your portfolio.", b"<p>Send me your <b>portfolio</b>.</p>")

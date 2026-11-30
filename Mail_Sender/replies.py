@@ -53,9 +53,11 @@ def text_of(msg):
 
 def reply_text(msg):
     """The new part of a reply: everything above the quoted earlier message."""
-    lines = []
-    for line in text_of(msg).split("\n"):
-        if _QUOTE.match(line):
+    lines, all_lines = [], text_of(msg).split("\n")
+    for i, line in enumerate(all_lines):
+        # Gmail and others wrap a long "On <date>, <name> <addr> wrote:" over two lines.
+        joined = line.rstrip() + " " + all_lines[i + 1].strip() if i + 1 < len(all_lines) else line
+        if _QUOTE.match(line) or (line.lstrip().startswith(("On ", "Le ", "Am ", "El ")) and _QUOTE.match(joined)):
             break
         lines.append(line.rstrip())
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()

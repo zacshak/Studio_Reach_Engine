@@ -1,6 +1,7 @@
 """TEMPORARY dry run of reply detection + conversation sync against the real mailboxes.
 Every database write is captured in memory, nothing is written. Removed before merge."""
 import email
+import email.utils
 import json
 import os
 import sys
@@ -52,7 +53,7 @@ for sender, rows in groups.items():
     except Exception as exc:
         errors.append(f"{sender}: {type(exc).__name__}: {exc}")
 prod = {r[0]: r for r in pipeline._ro().execute(
-    "SELECT reply_id, appid, from_addr, status FROM mail_replies").fetchall()} if hasattr(pipeline, "_ro") else {}
+    "SELECT reply_id, appid, from_addr, status, body FROM mail_replies").fetchall()} if hasattr(pipeline, "_ro") else {}
 got_in = {r["reply_id"] for r in saved if r.get("direction", "in") == "in"}
 report["regression"] = {
     "replied_games": len({r[0] for r in replied}),
@@ -66,6 +67,9 @@ report["regression"] = {
     "status_changes": sorted({(r["reply_id"], prod[r["reply_id"]][3], r["status"]) for r in saved
                               if r["reply_id"] in prod and r.get("direction", "in") == "in" and prod[r["reply_id"]][3] != r["status"]}),
     "errors": errors,
+    "body_changed": [[r["reply_id"][:30], len(prod[r["reply_id"]][4] or ""), len(r["body"] or ""),
+                      (prod[r["reply_id"]][4] or "")[-90:], (r["body"] or "")[-90:]]
+                     for r in saved if r["reply_id"] in prod and (prod[r["reply_id"]][4] or "") != (r["body"] or "")],
 }
 
 # 2) Synthetic chains: find each pitch in the sending mailbox's Sent folder by the run tag.
@@ -86,7 +90,8 @@ def pitches(account):
                     m = email.message_from_bytes(item[1], policy=policy.default)
                     subj = str(m.get("Subject") or "")
                     if TAG in subj and not subj.lower().startswith("re") and not m.get("In-Reply-To"):
-                        out.append((subj, str(m.get("To") or ""), str(m.get("Message-ID")).strip(), m["Date"].datetime))
+                        to = email.utils.getaddresses([str(m.get("To") or "")])[0][1]
+                        out.append((subj, to, str(m.get("Message-ID")).strip(), m["Date"].datetime))
     finally:
         imap.logout()
     return out
