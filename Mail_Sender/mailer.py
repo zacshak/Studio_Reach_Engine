@@ -38,7 +38,7 @@ from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
-from email.utils import make_msgid, parsedate_to_datetime
+from email.utils import getaddresses, make_msgid, parsedate_to_datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -751,20 +751,49 @@ def purge_sent():
           f"newly_added rows dropped (scrape_tracker kept)")
 
 
-def _matches_reply(raw_headers, addr, message_id, started_at):
-    """Require exact sender, exact thread ID and a dated message after this attempt."""
+# Senders that are never a studio's reply: delivery reports and Exchange system mail.
+_SYSTEM_SENDER = re.compile(r"^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]*)@", re.I)
+
+
+def _sender_address(message):
+    """The single From address, or None. Tolerates header defects (e.g. QQ Mail's encoded-word
+    inside a quoted display name) as long as exactly one real address can be read."""
+    values = message.get_all("From", [])
+    if len(values) != 1:
+        return None
+    try:
+        addresses = [a.addr_spec for a in values[0].addresses]
+    except (AttributeError, TypeError, IndexError):
+        addresses = []
+    if not addresses:   # unparsable by the modern parser: fall back to the lenient one
+        addresses = [addr for _name, addr in getaddresses([str(values[0])]) if addr]
+    if len(addresses) != 1 or "@" not in addresses[0]:
+        return None
+    return addresses[0].strip().casefold()
+
+
+def _matches_reply(raw_headers, addr, message_id, started_at, own=()):
+    """A reply to our outreach mail: it names our Message-ID in In-Reply-To/References (our IDs
+    are unique, so that proves the thread), is dated after this send attempt, and is not from
+    our own mailbox or a delivery system. The sender may be any address: studios often answer
+    from a personal or different address than the one we wrote to (`addr` is kept for callers
+    and logs; it is no longer required to match)."""
     try:
         message = BytesParser(policy=policy.default).parsebytes(raw_headers)
-        if len(message.get_all("From", [])) != 1 or len(message.get_all("Date", [])) != 1:
+        sender = _sender_address(message)
+        if not sender or _SYSTEM_SENDER.match(sender):
             return False
-        sender = message["From"]
-        if sender.defects or len(sender.addresses) != 1:
+        if sender in {o.strip().casefold() for o in own if o}:
             return False
-        if sender.addresses[0].addr_spec.casefold() != addr.casefold():
+        if message.get_content_type() == "multipart/report":   # bounce / delivery report
+            return False
+        if len(message.get_all("Date", [])) != 1:
             return False
         received = parsedate_to_datetime(str(message["Date"]))
+        if received.tzinfo is None:          # "-0000": time zone unknown, read as UTC
+            received = received.replace(tzinfo=timezone.utc)
         started = datetime.fromisoformat(started_at).replace(tzinfo=timezone.utc)
-        if received.tzinfo is None or received < started:
+        if received < started:
             return False
         references = " ".join(str(value) for name in ("In-Reply-To", "References")
                               for value in message.get_all(name, []))
@@ -843,7 +872,9 @@ def _sync_replies(by_email, legacy, failed):
             print(f"WARN: replies of {len(rows)} game(s) not stored: no access to {sender or '(unknown)'}")
             continue
         try:
-            stored += replies.sync_account(account, rows, matches=_matches_reply, since=_imap_since,
+            own = (account.email,)
+            matches = lambda raw, addr, ref, started, own=own: _matches_reply(raw, addr, ref, started, own=own)
+            stored += replies.sync_account(account, rows, matches=matches, since=_imap_since,
                                            recipient=_recipient, connect=_imap_connect)
         except Exception as exc:  # one unreachable inbox must not stop the others
             print(f"WARN: replies sync failed for {account.email} [{account.backend}]: {exc}")
@@ -890,7 +921,7 @@ def _review_gmail(account, sent):
         ours = gmail_api.find_message_id(account.email, message_id)
         if not ours:
             continue
-        if any(_matches_reply(headers, addr, message_id, started_at)
+        if any(_matches_reply(headers, addr, message_id, started_at, own=(account.email,))
                for headers in gmail_api.thread_headers(account.email, ours["threadId"])):
             pipeline.set_mail_status(appid, "Replied")
             replied += 1
@@ -901,38 +932,34 @@ def _review_gmail(account, sent):
 def _review_mailbox(account, sent):
     if account.gmail:
         return _review_gmail(account, sent)
+    import replies
     imap = _imap_connect(account.imap or IMAP_HOST)
     replied = 0
     try:
         account.imap_login(imap)
-        if imap.select("INBOX", readonly=True)[0] != "OK":
-            raise RuntimeError("cannot open Gmail inbox")
-        for appid, raw_email, message_id, started_at in sent:
-            addr = _recipient(raw_email)
-            if not addr or not re.fullmatch(r'<[^<>\s"\\]+>', message_id):
-                continue
-            # Search is only a candidate filter (by sender: Outlook's IMAP ignores HEADER
-            # searches). _matches_reply then requires the exact sender, our Message-ID in
-            # In-Reply-To/References and a later date. Fetch headers without setting Seen.
-            try:
-                typ, data = imap.search(None, "FROM", f'"{addr}"', "SINCE",
-                                        _imap_since(started_at))
-                if typ != "OK" or not data or not data[0]:
-                    continue
-                for number in data[0].split():
-                    typ, headers = imap.fetch(number,
-                        "(BODY.PEEK[HEADER.FIELDS (FROM DATE IN-REPLY-TO REFERENCES)])")
-                    if typ != "OK":
-                        continue
-                    if any(isinstance(item, tuple) and isinstance(item[1], bytes) and
-                           _matches_reply(item[1], addr, message_id, started_at)
-                           for item in headers or []):
-                        pipeline.set_mail_status(appid, "Replied")
-                        replied += 1
-                        print(f"  REPLIED {appid} <- {addr} (to {account.email})")
-                        break
-            except imaplib.IMAP4.error:
-                continue
+        rows = [(appid, _recipient(raw_email), message_id, started_at)
+                for appid, raw_email, message_id, started_at in sent]
+        rows = [r for r in rows if r[1] and r[3] and re.fullmatch(r'<[^<>\s"\\]+>', r[2])]
+        if not rows:
+            return 0
+        # Read the headers of everything since the oldest send, in INBOX and Spam/Junk, once.
+        # (Searching by sender misses replies from another address; Outlook ignores HEADER
+        # searches.) _matches_reply then requires our Message-ID in In-Reply-To/References,
+        # a later date, and a sender that is not this mailbox or a delivery system.
+        folders = replies.reply_folders(imap)
+        if imap.select(folders[0], readonly=True)[0] != "OK":
+            raise RuntimeError(f"cannot open {folders[0]} of {account.email}")
+        index = replies.header_index(imap, folders, replies.earliest([r[3] for r in rows], _imap_since))
+        own = (account.email,)
+        for appid, addr, message_id, started_at in rows:
+            hit = next((entry for entry in index
+                        if _matches_reply(entry[2], addr, message_id, started_at, own=own)), None)
+            if hit:
+                pipeline.set_mail_status(appid, "Replied")
+                replied += 1
+                sender = replies._sender(replies._header(hit[2]))[1] or "?"
+                where = "" if hit[0] == "INBOX" else f", in {hit[0]}"
+                print(f"  REPLIED {appid} <- {sender} (wrote to {addr}; to {account.email}{where})")
     finally:
         with suppress(Exception):
             imap.logout()
