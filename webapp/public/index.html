@@ -85,6 +85,9 @@
                  background: #161b26; color: #9aa4b2; cursor: pointer; }
   .bulk button.armed { background: #7f1d1d; color: #fecaca; border-color: #ef4444; }
   .bulk.top { margin: 0 0 .8rem; }
+  .sortpick { display: flex; align-items: center; gap: .35rem; color: #9aa4b2; font-size: .85rem; white-space: nowrap; }
+  .sortpick select { padding: .45rem .4rem; border-radius: 8px; border: 1px solid #262b36; background: #161b26;
+                     color: #e6e6e6; font: inherit; }
   .home { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem; }
   .tile { background: #161b26; border: 1px solid #262b36; border-radius: 10px; padding: .8rem;
           color: #e6e6e6; text-align: left; font: inherit; }
@@ -298,12 +301,19 @@ function invalidateMedia() {
 let shot = 0;                          // selected screenshot on current card
 let armed = null;                      // two-tap confirm for bulk buttons
 let showAll = false;                   // "All N screenshots" toggle on current card
-// Accepted and Scheduled order: A–Z, newest added first, or oldest added first (remembered per browser)
-const ACCEPTED_SORTS = [["name", "A–Z"], ["newest", "Newest added"], ["oldest", "Oldest added"]];
-const listSort = { accepted: "name", scheduled: "name" };
-for (const view of Object.keys(listSort)) {
-  try { const saved = localStorage.getItem(`sre_${view}_sort`); if (ACCEPTED_SORTS.some(([k]) => k === saved)) listSort[view] = saved; } catch {}
+// Card view order, chosen per view and remembered per browser. Default: newest added first.
+const LIST_SORTS = [["newest", "Date added"], ["release", "Release date"], ["studio", "Studio's games"], ["name", "A–Z"]];
+const SORT_VIEWS = ["pending", "passed", "flagged", "accepted", "scheduled"];
+const listSort = Object.fromEntries(SORT_VIEWS.map((v) => [v, "newest"]));
+for (const view of SORT_VIEWS) {
+  try { const saved = localStorage.getItem(`sre_${view}_sort`); if (LIST_SORTS.some(([k]) => k === saved)) listSort[view] = saved; } catch {}
 }
+// Replies order: latest studio message first (like an inbox), by state, or by when we pitched
+const REPLY_SORTS = [["received", "Date received"], ["state", "State"], ["pitched", "Date pitched"]];
+let replySort = "received";
+try { const saved = localStorage.getItem("sre_replies_sort"); if (REPLY_SORTS.some(([k]) => k === saved)) replySort = saved; } catch {}
+const sortSelect = (sorts, current, onchange) => `<label class="sortpick">⇅ Sort <select onchange="${onchange}">${
+  sorts.map(([k, label]) => `<option value="${k}"${k === current ? " selected" : ""}>${label}</option>`).join("")}</select></label>`;
 // Every time on the dashboard is shown in IST (Asia/Kolkata). Database times without a zone
 // (SQLite CURRENT_TIMESTAMP) are UTC.
 function parseTime(value) {
@@ -339,20 +349,38 @@ function fmtIST(value, dateOnly = false) {
   const date = `${p.year}-${p.month}-${p.day}`;
   return dateOnly ? date : `${date} ${p.hour}:${p.minute} IST`;
 }
-const addedAt = (appid) => [...(S.accepted || []), ...(S.scheduledGames || [])].find((r) => r.appid === appid)?.added_at || null;
+const addedAt = (appid) => S.added?.[appid]
+  || [...(S.accepted || []), ...(S.scheduledGames || [])].find((r) => r.appid === appid)?.added_at || null;
 const addedTime = (appid) => { const t = parseTime(addedAt(appid)); return Number.isFinite(t) ? t : 0; };
-function cycleSort(view) {
-  const i = ACCEPTED_SORTS.findIndex(([k]) => k === listSort[view]);
-  listSort[view] = ACCEPTED_SORTS[(i + 1) % ACCEPTED_SORTS.length][0];
-  try { localStorage.setItem(`sre_${view}_sort`, listSort[view]); } catch {}
-  Q = queues(); idx[view] = 0; shot = 0; showAll = false; render();
+// Steam release text -> a sortable time. A window counts as its last day ("Q1 2027" = Mar 31,
+// "March 2027" = Mar 31, "2027" = Dec 31); "Coming soon", "To be announced" or blank -> null.
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+function releaseTime(text) {
+  const t = String(text || "").trim().toLowerCase().replace(/,/g, "");
+  let m;
+  const month = (name) => MONTHS.indexOf(name.slice(0, 3));
+  if ((m = t.match(/^([a-z]+)\.? (\d{1,2}) (\d{4})$/)) && month(m[1]) >= 0) return Date.UTC(+m[3], month(m[1]), +m[2]);
+  if ((m = t.match(/^(\d{1,2}) ([a-z]+)\.? (\d{4})$/)) && month(m[2]) >= 0) return Date.UTC(+m[3], month(m[2]), +m[1]);
+  if ((m = t.match(/^([a-z]+) (\d{4})$/)) && month(m[1]) >= 0) return Date.UTC(+m[2], month(m[1]) + 1, 0);
+  if ((m = t.match(/^q([1-4]) (\d{4})$/))) return Date.UTC(+m[2], +m[1] * 3, 0);
+  if ((m = t.match(/^(\d{4})$/))) return Date.UTC(+m[1], 11, 31);
+  return null;
 }
-function cycleAcceptedSort() { cycleSort("accepted"); }
-function sortedList(view, rows) {
-  const list = mk(rows.map((m) => m.appid));
-  if (listSort[view] === "name") return list;
-  return list.sort((x, y) => (listSort[view] === "newest" ? addedTime(y.appid) - addedTime(x.appid)
-    : addedTime(x.appid) - addedTime(y.appid)) || (sortName(x) < sortName(y) ? -1 : 1));
+function setSort(view, key) {
+  if (!LIST_SORTS.some(([k]) => k === key)) return;
+  listSort[view] = key;
+  try { localStorage.setItem(`sre_${view}_sort`, key); } catch {}
+  Q = queues(); idx[view] = 0; shot = 0; showAll = false; renderedHTML = null; render();
+}
+// unknown values (no release date, no studio count) always go last
+const desc = (a, b) => (a == null) - (b == null) || (a == null ? 0 : b - a);
+function sortedList(view, ids) {
+  const list = mk(ids);
+  const by = listSort[view] || "newest";
+  if (by === "name") return list;
+  const key = by === "release" ? (c) => releaseTime(S.releases?.[c.appid])
+    : by === "studio" ? (c) => S.devGames?.[c.appid] ?? null : (c) => addedTime(c.appid);
+  return list.sort((x, y) => desc(key(x), key(y)) || (sortName(x) < sortName(y) ? -1 : 1));
 }
 
 // A game whose media was purged after an earlier send (it bounced) has no folder; it
@@ -362,11 +390,11 @@ const mk = (ids) => ids.map((a) => ({ appid: a, folder: S.index[String(a)] }))
                        .sort((x, y) => sortName(x) < sortName(y) ? -1 : 1);
 function queues() {
   return {
-    pending: mk(S.pending),
-    passed: mk(S.passed),
-    flagged: mk(S.flagged),
-    accepted: sortedList("accepted", S.accepted || []),
-    scheduled: sortedList("scheduled", S.scheduledGames || []),
+    pending: sortedList("pending", S.pending),
+    passed: sortedList("passed", S.passed),
+    flagged: sortedList("flagged", S.flagged),
+    accepted: sortedList("accepted", (S.accepted || []).map((m) => m.appid)),
+    scheduled: sortedList("scheduled", (S.scheduledGames || []).map((m) => m.appid)),
     mail: mk(S.mail.map((m) => m.appid)),
   };
 }
@@ -554,8 +582,9 @@ function render() {
          <button onclick="armed=null;render()">Cancel</button>`
       : `<button ${withEmail ? '' : 'disabled data-unavailable'} onclick="acceptAll()">✅ Accept all (${withEmail} with email)</button>`)
     : tab === "mail" ? `<button onclick="approveAll()">✅ Approve all (${list.length})</button>`
-    : tab === "accepted" || tab === "scheduled" ? `<button onclick="cycleSort('${tab}')" title="Change order">⇅ Sort: ${ACCEPTED_SORTS.find(([k]) => k === listSort[tab])[1]}</button>` : "";
-  const bulk = bulkBar + gha;
+    : "";
+  const sorter = SORT_VIEWS.includes(tab) ? sortSelect(LIST_SORTS, listSort[tab], `setSort('${tab}', this.value)`) : "";
+  const bulk = sorter + bulkBar + gha;
   const review = S.triageReviews?.[card.appid];
 
   // bulk/GHA controls render ABOVE the card — that's where the Streamlit app kept them
@@ -565,7 +594,7 @@ function render() {
       <h2>${escapeHtml(String(name))}</h2>
       <div class="meta">${metaHtml(card.appid, m)} · 📅 ${escapeHtml(S.releases?.[card.appid] || 'No release date')} ·
         <a href="https://store.steampowered.com/app/${card.appid}/" target="_blank" rel="noopener">Steam page 🔗</a>${
-        (tab === 'accepted' || tab === 'scheduled') && addedAt(card.appid) ? ` · ➕ Added ${escapeHtml(fmtShort(addedAt(card.appid)))}` : ''}${
+        SORT_VIEWS.includes(tab) && addedAt(card.appid) ? ` · ➕ Added ${escapeHtml(fmtShort(addedAt(card.appid)))}` : ''}${
         noMail.has(card.appid) ? '<span class="badge">📭 No email</span>' : ''}${
         issue ? `<span class="badge warn" title="${escapeHtml(issue.reason || '')}">⚠️ ${escapeHtml(issueText(issue))}</span>` : ''}</div>
       ${socialsHtml(card.appid)}
@@ -581,7 +610,7 @@ function render() {
         ${B.map(([label, action, cls]) => `<button class="${cls}" onclick="doAct('${action}')">${label}</button>`).join("")}
       </div>
     </div>`);
-  view.querySelectorAll('button').forEach(button => {
+  view.querySelectorAll('button, select').forEach(button => {
     const cardAction = button.closest('.actions');
     const globalAction = button.closest('.bulk.top');
     button.disabled = bulkBusy || button.hasAttribute('data-unavailable') ||
@@ -661,6 +690,24 @@ function convStatus(c) {
   if (c.messages.at(-1)?.direction === "out" || inbound.at(-1)?.status === "replied") return "replied";
   return "read";
 }
+// latest studio message (falls back to the latest message), when we pitched, and state order
+const STATE_ORDER = { unread: 0, read: 1, replied: 2 };
+const timeOr = (v) => { const t = parseTime(v); return Number.isFinite(t) ? t : null; };
+const lastReceived = (c) => timeOr(c.messages.filter((m) => m.direction !== "out").at(-1)?.received_at
+  ?? c.messages.at(-1)?.received_at);
+function sortedReplies() {
+  const list = [...(R || [])];
+  const received = (a, b) => desc(lastReceived(a), lastReceived(b));
+  if (replySort === "state") return list.sort((a, b) => STATE_ORDER[convStatus(a)] - STATE_ORDER[convStatus(b)] || received(a, b));
+  if (replySort === "pitched") return list.sort((a, b) => desc(timeOr(a.our_sent_at), timeOr(b.our_sent_at)) || received(a, b));
+  return list.sort(received);
+}
+function setReplySort(key) {
+  if (!REPLY_SORTS.some(([k]) => k === key)) return;
+  replySort = key;
+  try { localStorage.setItem("sre_replies_sort", key); } catch {}
+  renderedHTML = null; render();
+}
 function showReply(appid) { openReply = appid; oursOpen = false; renderedHTML = null; render(); globalThis.scrollTo?.(0, 0); }
 function closeReply() { openReply = null; renderedHTML = null; render(); }
 async function markConversationRead(appid) {
@@ -720,9 +767,9 @@ function renderReplies(view) {
   const unread = R.filter((x) => convStatus(x) === "unread").length;
   const needs = R.filter((x) => convStatus(x) === "read").length;
   const refreshing = repliesRefreshAt && Date.now() - repliesRefreshAt < 240000;
-  const bar = `<div class="bulk top"><button ${refreshing || writeBusy ? "disabled" : ""} onclick="refreshReplies()">${
+  const bar = `<div class="bulk top">${sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${refreshing || writeBusy ? "disabled" : ""} onclick="refreshReplies()">${
     refreshing ? "🔄 Checking mailboxes…" : "🔄 Refresh replies"}</button></div>`;
-  const items = R.map((x) => {
+  const items = sortedReplies().map((x) => {
     const status = convStatus(x), last = x.messages.at(-1) || {};
     const lastWho = last.direction === "out" ? "You" : (last.from_name || last.from_addr || "");
     return `
@@ -986,6 +1033,7 @@ document.querySelectorAll(".tab").forEach((b) =>
   b.addEventListener("click", () => { tab = b.dataset.tab; shot = 0; armed = null; showAll = false; render(); }));
 document.addEventListener("keydown", (e) => {
   if (tab === "replies" && openReply && e.key === "Escape") { closeReply(); return; }
+  if (/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) return;   // typing / picking a sort
   if (!Q || !Q[tab]?.length) return;
   const key = e.key.toLowerCase();
   if (e.key === "ArrowLeft") move(-1);

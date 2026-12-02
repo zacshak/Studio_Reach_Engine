@@ -102,7 +102,8 @@ test('dashboard state returns Home counts and the Pending, Passed, Flagged and M
      ['Verifying', 'pass', 1, 1], ['Accepted', '', 1, 2], ['Drafted', '', 1, 1], ['Sent', '', 1, 7], ['Invalid', '', 0, 1]],
     [[1, 'pass', 'Fits', 'Custom', '2026-11-09T00:00:00.000Z'], [2, 'flag', 'Does not fit', 'Custom', null]],
     [[3, JSON.stringify({ email: 'x@y.co', reason: 'bounced 5.1.1', source: 'bounce' }), 'Three']], [[8]],
-    [], [[1, 'Coming soon'], [2, 'Mar 26, 2027']], [[1, 3], [2, 27]], [[3]], [[9, 'studio@x.co', '2026-11-20T09:47:54+05:30'], [10, null, null]], [[4]], [[11, 'z@x.co', '2026-11-21 10:00:00']]];
+    [], [[1, 'Coming soon'], [2, 'Mar 26, 2027']], [[1, 3], [2, 27]], [[3]], [[9, 'studio@x.co', '2026-11-20T09:47:54+05:30'], [10, null, null]], [[4]], [[11, 'z@x.co', '2026-11-21 10:00:00']],
+    [], [[4, '2026-12-01T10:00:00+05:30'], [9, '2026-11-20T09:47:54+05:30']]];
   const cell = value => value === null ? { type: 'null' } : typeof value === 'number'
     ? { type: 'integer', value: String(value) } : { type: 'text', value };
   let statements;
@@ -144,6 +145,9 @@ test('dashboard state returns Home counts and the Pending, Passed, Flagged and M
     assert.deepEqual(state.triageReviews[1], { decision: 'pass', reason: 'Fits', criteria: 'Custom', reviewed_at: '2026-11-09T00:00:00.000Z' });
     assert.equal(statements[16], VIEW_SQL.socials);
     assert.deepEqual(state.socials, {}); // only researched links; the old per-request socials state stays gone
+    assert.equal(statements[17], VIEW_SQL.added);
+    assert.match(VIEW_SQL.added, /Mail_status IN \('Pending','Triaged','Accepted','Scheduled'\)/);
+    assert.deepEqual(state.added, { 4: '2026-12-01T10:00:00+05:30', 9: '2026-11-20T09:47:54+05:30' });
     for (const gone of ['triage', 'approval', 'nomail', 'untriaged', 'requireSocials']) assert.equal(gone in state, false, gone);
   } finally { globalThis.fetch = originalFetch; }
 });
