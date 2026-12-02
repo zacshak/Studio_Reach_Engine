@@ -121,6 +121,19 @@ its decision, reason and criteria. Next to the developer name, **🎮 N games** 
 that developer has on Steam (including this one; no demos or DLC). Discovery fetches it for
 every new game and saves it in `scrape_tracker.dev_game_count`.
 
+**⇅ Sort** (top of Pending, Passed, Flagged, Accepted and Scheduled; each view keeps its own
+choice in the browser):
+- **Date added** (default): newest `added_at` first.
+- **Release date**: latest release first, soonest last. A window counts as its last day
+  ("Q1 2027" = Mar 31, "March 2027" = Mar 31, "2027" = Dec 31); "Coming soon", "To be
+  announced" and blanks go after every dated game.
+- **Studio's games**: most `dev_game_count` first; unknown counts last.
+- **A–Z** by game name.
+
+Replies has its own **⇅ Sort**: **Date received** (default, the studio's latest message,
+newest first; your own answers don't move a thread), **State** (Unread, Needs reply, Replied,
+newest first within each), and **Date pitched** (when the outreach mail went out, newest first).
+
 ### 🏠 Home — control panel
 **Deleted by mistake?** Ask an agent to run the MCP tool `restore_games` with the appids
 (optionally `decision="pass"`). `restore.yml` re-fetches each game from Steam, re-creates its

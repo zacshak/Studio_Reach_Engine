@@ -12,7 +12,7 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function fixture(fetch) {
+function fixture(fetch, setup) {
   const elements = new Map();
   const ctx = vm.createContext({ fetch, AbortSignal, URL, console, setTimeout, clearTimeout,
     localStorage: { getItem: () => null, setItem() {} },
@@ -25,6 +25,7 @@ function fixture(fetch) {
       querySelectorAll: () => [], addEventListener() {}
     }
   });
+  setup?.(ctx);
   vm.runInContext(source, ctx);
   return { ctx, run: code => vm.runInContext(code, ctx), elements };
 }
@@ -370,27 +371,70 @@ test('cards show the developer and Steam game count, without genres or appid', a
   }
 });
 
-test('Accepted view sorts A-Z, newest added or oldest added, and remembers the choice', async () => {
+test('Accepted view sorts by date added (default), release date, studio games or A-Z, and remembers the choice', async () => {
   const accepted = [{ appid: 1, emails: 'a@x.co', added_at: '2026-11-10T10:00:00+05:30' },
                     { appid: 2, emails: 'b@x.co', added_at: '2026-11-20 08:00:00' },
                     { appid: 3, emails: 'c@x.co', added_at: '2026-10-01T00:00:00+05:30' }];
-  const state = { ...emptyState, index: { 1: 'Zeta_1', 2: 'Alpha_2', 3: 'Mid_3' }, accepted };
-  const { run, elements } = fixture(async url => response(url === '/api/state' ? state
+  const state = { ...emptyState, index: { 1: 'Zeta_1', 2: 'Alpha_2', 3: 'Mid_3' }, accepted,
+    releases: { 1: 'Q1 2027', 2: 'Coming soon', 3: 'Mar 11, 2027' }, devGames: { 1: 4, 3: 9 } };
+  const saved = {};
+  const { run, elements, ctx } = fixture(async url => response(url === '/api/state' ? state
     : { name: 'Game', desc: 'Description', images: ['SpriteSheet_Screenshots.png'] }));
+  ctx.localStorage.setItem = (k, v) => { saved[k] = v; };
   await run('load()');
   run("openTab('accepted')");
   await new Promise(resolve => setImmediate(resolve));
   const order = () => Array.from(run('Q.accepted.map(c => c.appid)'));
-  assert.deepEqual(order(), [2, 3, 1]);                       // A-Z by name
-  assert.match(elements.get('#view').innerHTML, /Sort: A–Z/);
-  run('cycleAcceptedSort()');
-  assert.deepEqual(order(), [2, 1, 3]);                       // newest added first
-  assert.match(elements.get('#view').innerHTML, /Sort: Newest added/);
+  assert.deepEqual(order(), [2, 1, 3]);                       // newest added first by default
+  assert.match(elements.get('#view').innerHTML, /<option value="newest" selected>Date added<\/option>/);
   assert.match(elements.get('#view').innerHTML, /Added 20 Nov/);
-  run('cycleAcceptedSort()');
-  assert.deepEqual(order(), [3, 1, 2]);                       // oldest added first
-  run('cycleAcceptedSort()');
-  assert.deepEqual(order(), [2, 3, 1]);                       // back to A-Z
+  run("setSort('accepted', 'release')");
+  assert.deepEqual(order(), [1, 3, 2]);                       // Q1 2027 (Mar 31), Mar 11 2027, no date last
+  run("setSort('accepted', 'studio')");
+  assert.deepEqual(order(), [3, 1, 2]);                       // most studio games first, unknown last
+  run("setSort('accepted', 'name')");
+  assert.deepEqual(order(), [2, 3, 1]);                       // A-Z
+  assert.match(elements.get('#view').innerHTML, /<option value="name" selected>A–Z<\/option>/);
+  assert.equal(saved.sre_accepted_sort, 'name');
+  run("setSort('accepted', 'bogus')");
+  assert.deepEqual(order(), [2, 3, 1]);                       // unknown key ignored
+});
+
+test('Pending, Passed and Flagged each have their own sort, and a saved choice is restored', async () => {
+  const state = { ...emptyState, index: { 1: 'Zeta_1', 2: 'Alpha_2', 3: 'Mid_3' },
+    pending: [1, 2, 3], passed: [1, 2, 3], flagged: [1, 2, 3],
+    added: { 1: '2026-12-01T10:00:00+05:30', 2: '2026-11-01T10:00:00+05:30', 3: '2026-11-15T10:00:00+05:30' },
+    releases: { 1: 'December 2026', 2: '2027', 3: 'To be announced' }, devGames: { 2: 1, 3: 7 } };
+  const { elements, ctx } = fixture(async url => response(url === '/api/state' ? state
+    : { name: 'Game', desc: 'Description', images: ['SpriteSheet_Screenshots.png'] }),
+    c => { c.localStorage.getItem = k => k === 'sre_flagged_sort' ? 'studio' : null; });   // saved choice
+  await vm.runInContext('load()', ctx);
+  const order = v => Array.from(vm.runInContext(`Q.${v}.map(c => c.appid)`, ctx));
+  assert.deepEqual(order('pending'), [1, 3, 2]);              // newest added first
+  assert.deepEqual(order('flagged'), [3, 2, 1]);              // restored: studio games
+  vm.runInContext("setSort('passed', 'release')", ctx);
+  assert.deepEqual(order('passed'), [2, 1, 3]);               // Dec 31 2027, Dec 31 2026, then no date
+  assert.deepEqual(order('pending'), [1, 3, 2]);              // Pending untouched
+  vm.runInContext("openTab('pending')", ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(elements.get('#view').innerHTML, /⇅ Sort <select onchange="setSort\('pending', this.value\)">/);
+  assert.match(elements.get('#view').innerHTML, /Added 1 Dec/);
+});
+
+test('releaseTime reads Steam dates and windows as their last day; unknown text is null', () => {
+  const { run } = fixture(async () => response({}));
+  const day = (y, m, d) => Date.UTC(y, m - 1, d);
+  assert.equal(run("releaseTime('Mar 11, 2027')"), day(2027, 3, 11));
+  assert.equal(run("releaseTime('11 Mar, 2027')"), day(2027, 3, 11));
+  assert.equal(run("releaseTime('Sept 3, 2027')"), day(2027, 9, 3));
+  assert.equal(run("releaseTime('March 2027')"), day(2027, 3, 31));
+  assert.equal(run("releaseTime('February 2027')"), day(2027, 2, 28));
+  assert.equal(run("releaseTime('Q1 2027')"), day(2027, 3, 31));
+  assert.equal(run("releaseTime('Q4 2026')"), day(2026, 12, 31));
+  assert.equal(run("releaseTime('2027')"), day(2027, 12, 31));
+  for (const text of ['Coming soon', 'To be announced', '', 'Soon™'])
+    assert.equal(run(`releaseTime(${JSON.stringify(text)})`), null);
+  assert.equal(run('releaseTime(null)'), null);
 });
 
 // Conversations as /api/replies returns them (worker.conversations): one per game, messages in order.
@@ -512,18 +556,69 @@ test('Scheduled view sorts on its own setting and the Home tile opens it', async
   const scheduledGames = [{ appid: 1, emails: 'a@x.co', added_at: '2026-11-10T10:00:00Z' },
                           { appid: 2, emails: 'b@x.co', added_at: '2026-11-20T10:00:00Z' }];
   const state = { ...emptyState, index: { 1: 'Zeta_1', 2: 'Alpha_2' }, scheduledGames, accepted: [],
-    counts: { scheduled: 2 }, scheduled: true };
+    counts: { scheduled: 2 }, scheduled: true, releases: { 1: '2027', 2: 'Q1 2027' } };
   const { run, elements } = fixture(async url => response(url === '/api/state' ? state
     : { name: 'Game', desc: 'Description', images: ['SpriteSheet_Screenshots.png'], mail: 'Subject: Hi' }));
   await run('load()');
   assert.match(elements.get('#view').innerHTML, /openTab\('scheduled'\)/);
   run("openTab('scheduled')");
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [2, 1]);       // A-Z
+  assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [2, 1]);       // newest added
   assert.match(elements.get('#view').innerHTML, /Send scheduled mails/);
-  run("cycleSort('scheduled')");
-  assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [2, 1]);       // newest first
-  run("cycleSort('scheduled')");
-  assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [1, 2]);       // oldest first
-  assert.equal(run('listSort.accepted'), 'name');                                     // Accepted untouched
+  run("setSort('scheduled', 'release')");
+  assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [1, 2]);       // 2027 after Q1 2027
+  run("setSort('scheduled', 'name')");
+  assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [2, 1]);       // A-Z
+  assert.equal(run('listSort.accepted'), 'newest');                                   // Accepted untouched
+});
+
+test('Replies sort by latest studio message (default), state, or date pitched', async () => {
+  const convs = conversationsCopy();
+  convs[1].our_sent_at = '2026-11-14T08:00:00Z';                                   // Spellout pitched latest
+  const saved = {};
+  const { run, elements, ctx } = fixture(async url => response(url === '/api/state' ? emptyState
+    : url === '/api/replies' ? { conversations: convs } : {}));
+  ctx.localStorage.setItem = (k, v) => { saved[k] = v; };
+  await run('load()');
+  run("openTab('replies')");
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  const games = () => [...elements.get('#view').innerHTML.matchAll(/class="game">([^<]+)</g)].map(m => m[1]);
+  // FixIt studio wrote Nov 21, Spellout Nov 17, Earthlings Nov 11 (your Nov 12 answer does not count)
+  assert.deepEqual(games(), ['FixIt', 'Spellout', 'Earthlings']);
+  assert.match(elements.get('#view').innerHTML, /<option value="received" selected>Date received<\/option>/);
+  run("setReplySort('state')");
+  assert.deepEqual(games(), ['FixIt', 'Spellout', 'Earthlings']);                  // unread, needs reply, replied
+  run("setReplySort('pitched')");
+  assert.deepEqual(games(), ['Spellout', 'FixIt', 'Earthlings']);                  // Nov 14, Nov 12, unknown last
+  assert.equal(saved.sre_replies_sort, 'pitched');
+  run("setReplySort('nope')");
+  assert.deepEqual(games(), ['Spellout', 'FixIt', 'Earthlings']);
+});
+
+test('Replies state sort keeps newest first inside each state', async () => {
+  const convs = conversationsCopy();
+  convs[0].messages[2].status = 'read';                                           // FixIt now needs a reply too
+  const { run, elements } = fixture(async url => response(url === '/api/state' ? emptyState
+    : url === '/api/replies' ? { conversations: convs } : {}));
+  await run('load()');
+  run("openTab('replies')");
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  run("setReplySort('state')");
+  const games = [...elements.get('#view').innerHTML.matchAll(/class="game">([^<]+)</g)].map(m => m[1]);
+  assert.deepEqual(games, ['FixIt', 'Spellout', 'Earthlings']);
+});
+
+test('arrow keys in the sort picker do not move between cards', async () => {
+  let handler;
+  const state = { ...emptyState, index: { 1: 'A_1', 2: 'B_2' }, pending: [1, 2] };
+  const { ctx } = fixture(async url => response(url === '/api/state' ? state
+    : { name: 'Game', desc: 'Description', images: ['SpriteSheet_Screenshots.png'] }),
+    c => { c.document.addEventListener = (type, fn) => { if (type === 'keydown') handler = fn; }; });
+  await vm.runInContext('load()', ctx);
+  vm.runInContext("openTab('pending')", ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  handler({ key: 'ArrowRight', target: { tagName: 'SELECT' } });
+  assert.equal(vm.runInContext('idx.pending', ctx), 0);
+  handler({ key: 'ArrowRight', target: { tagName: 'BODY' } });
+  assert.equal(vm.runInContext('idx.pending', ctx), 1);
 });
