@@ -1,13 +1,16 @@
-export const SOCIAL_FIELDS = ['X','LinkedIn','Instagram','Discord','Website'];
-const domains = {X:['x.com','twitter.com'],LinkedIn:['linkedin.com'],Instagram:['instagram.com'],Discord:['discord.com','discord.gg']};
+export const SOCIAL_FIELDS = ['X','LinkedIn','Instagram','TikTok','Discord','Website'];
+// TikTok was added later: older saved rows and older callers omit it, which means null.
+const OPTIONAL_FIELDS = ['TikTok'];
+const domains = {X:['x.com','twitter.com'],LinkedIn:['linkedin.com'],Instagram:['instagram.com'],TikTok:['tiktok.com'],Discord:['discord.com','discord.gg']};
 
 export function validateSocials(data) {
-  if (!data || Array.isArray(data) || typeof data !== 'object' ||
-      Object.keys(data).sort().join('|') !== [...SOCIAL_FIELDS].sort().join('|'))
-    throw new Error('Socials must contain exactly X, LinkedIn, Instagram, Discord, Website.');
+  const keys = data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : null;
+  if (!keys || keys.some(k => !SOCIAL_FIELDS.includes(k)) ||
+      SOCIAL_FIELDS.some(k => !OPTIONAL_FIELDS.includes(k) && !keys.includes(k)))
+    throw new Error('Socials must contain exactly X, LinkedIn, Instagram, TikTok (optional), Discord, Website.');
   return Object.fromEntries(SOCIAL_FIELDS.map(key => {
     const value=data[key];
-    if(value===null) return [key,null];
+    if(value===null || value===undefined) return [key,null];
     if(typeof value!=='string' || value.length>2048 || value!==value.trim() || /\s/.test(value))
       throw new Error(`${key} must be an HTTP(S) URL or null.`);
     let url;try {url=new URL(value);} catch {throw new Error(`Invalid ${key} URL.`);}

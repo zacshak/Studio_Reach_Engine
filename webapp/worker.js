@@ -24,7 +24,7 @@ import { triageSnapshot, saveTriage, setDecision, TRIAGE_SQL, TRIAGE_PASS_SQL } 
 import { rejectRows, cleanupJobs } from './deletion.js';
 import { autoSend, startSend } from './autosend.js';
 import { draftRequest } from './drafting.js';
-import { saveSocials, readSocialRequestBody } from './socials.js';
+import { saveSocials, readSocialRequestBody, SOCIAL_FIELDS } from './socials.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -132,7 +132,7 @@ export const VIEW_SQL = {
   accepted: "SELECT appid, emails, added_at FROM scrape_tracker WHERE Mail_status='Accepted' ORDER BY appid",
   // Scheduled view: approved mails waiting for the send run
   scheduledGames: "SELECT appid, emails, added_at FROM scrape_tracker WHERE Mail_status='Scheduled' ORDER BY appid",
-  // researched studio socials (X, LinkedIn, Instagram, Discord, Website), shown as links on cards and replies
+  // researched studio socials (X, LinkedIn, Instagram, TikTok, Discord, Website), shown as links on cards and replies
   socials: "SELECT appid, Socials_Data FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Drafted','Scheduled','Sent','Replied') AND coalesce(Socials_Data,'') NOT IN ('','{}') ORDER BY appid",
   // Replies tab badge: replies still unread in their mailbox (and not marked read here)
   repliesUnread: "SELECT count(DISTINCT appid) FROM mail_replies WHERE status='unread' AND coalesce(direction,'in')='in'",
@@ -199,12 +199,12 @@ export async function repliesList(env, run = sql) {
   return { conversations: conversations(replies) };
 }
 
-// appid -> {X, LinkedIn, Instagram, Discord, Website} with only the saved http(s) links kept
+// appid -> {X, LinkedIn, Instagram, TikTok, Discord, Website} with only the saved http(s) links kept
 export function socialsMap(rows) {
   const out = {};
   for (const [appid, raw] of rows || []) {
     let data; try { data = JSON.parse(raw); } catch { continue; }
-    const links = Object.fromEntries(['X', 'LinkedIn', 'Instagram', 'Discord', 'Website']
+    const links = Object.fromEntries(SOCIAL_FIELDS
       .filter(k => typeof data?.[k] === 'string' && /^https?:\/\//i.test(data[k])).map(k => [k, data[k]]));
     if (Object.keys(links).length) out[Number(appid)] = links;
   }

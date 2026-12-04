@@ -111,8 +111,8 @@ request an existing Scheduled row because that is a future send attempt.
 - `get_social_requests({after_appid:0,page_size:100})` returns requested games and their
   existing JSON. Follow `next_after_appid` to read every page. There is no cumulative cap.
 - The calling agent performs its own research. MCP does not search or invoke an LLM.
-- `save_social_data({appid,request_id,socials})` accepts exactly X, LinkedIn, Instagram,
-  Discord, and Website, each an HTTP(S) URL or null. A successful save clears Require_Socials,
+- `save_social_data({appid,request_id,socials})` accepts X, LinkedIn, Instagram, TikTok,
+  Discord, and Website, each an HTTP(S) URL or null (TikTok may be omitted, meaning null). A successful save clears Require_Socials,
   including an all-null result. It never changes mail status, recipients, or draft contents.
 - `get_social_data({appid})` returns pending or completed JSON for presentation to the user.
 - Identical save retries are idempotent. Different competing results, stale IDs, and deleted

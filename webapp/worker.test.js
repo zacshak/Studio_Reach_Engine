@@ -14,7 +14,7 @@ test('social save HTTP route reaches guarded completion',async()=>{
       assert.match(JSON.parse(options.body).requests[0].stmt.sql,/Socials_Data=\?,Require_Socials=0/);
       return Response.json({results:[{type:'ok',response:{result:{rows:[[{type:'integer',value:'1'}]]}}},{type:'ok'}]});
     };
-    const socials={X:null,LinkedIn:null,Instagram:null,Discord:null,Website:'https://example.invalid'};
+    const socials={X:null,LinkedIn:null,Instagram:null,TikTok:null,Discord:null,Website:'https://example.invalid'};
     const r=await worker.fetch(new Request('https://review.test/api/socials/save',{method:'POST',body:JSON.stringify({appid:1,request_id:'a'.repeat(32),socials})}),{TURSO_URL:'https://db.invalid'});
     assert.equal(r.status,200);assert.deepEqual((await r.json()).socials,socials);
   }finally{globalThis.fetch=original;}
@@ -411,7 +411,8 @@ test('socialsMap keeps only saved http(s) links and drops empty games', async ()
     ['5574450', JSON.stringify({ X: 'https://x.com/a', LinkedIn: null, Instagram: null, Discord: 'https://discord.gg/b', Website: 'javascript:alert(1)' })],
     ['1', JSON.stringify({ X: null, LinkedIn: null, Instagram: null, Discord: null, Website: null })],
     ['2', 'not json'],
+    ['3', JSON.stringify({ X: null, LinkedIn: null, Instagram: null, TikTok: 'https://www.tiktok.com/@c', Discord: null, Website: null })],
   ]);
-  assert.deepEqual(out, { 5574450: { X: 'https://x.com/a', Discord: 'https://discord.gg/b' } });
+  assert.deepEqual(out, { 5574450: { X: 'https://x.com/a', Discord: 'https://discord.gg/b' }, 3: { TikTok: 'https://www.tiktok.com/@c' } });
   assert.match(VIEW_SQL.socials, /Socials_Data/);
 });

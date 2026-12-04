@@ -21,7 +21,7 @@ test('MCP social tools paginate requests, save, clear the flag, and read complet
   assert.deepEqual(first.games.map(r=>r.appid),[1,2]);assert.equal(first.has_more,true);
   const second=parse(await handlers.get_social_requests({after_appid:first.next_after_appid,page_size:2}));
   assert.deepEqual(second.games.map(r=>r.appid),[3]);assert.equal(second.has_more,false);
-  const socials={X:null,LinkedIn:null,Instagram:null,Discord:null,Website:'https://example.invalid'};
+  const socials={X:null,LinkedIn:null,Instagram:null,TikTok:null,Discord:null,Website:'https://example.invalid'};
   const payload={appid:1,request_id:'1'.repeat(32),socials};
   parse(await handlers.save_social_data(payload));
   assert.deepEqual(parse(await handlers.get_social_data({appid:1})).socials,socials);
