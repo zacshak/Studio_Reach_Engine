@@ -17,7 +17,7 @@ import approval_export
 class MediaReadinessTest(unittest.TestCase):
     def test_only_confirmed_missing_image_errors_are_deferred_and_retry_clears_marker(self):
         with tempfile.TemporaryDirectory() as root:
-            exporter = approval_export.ApprovalExporter(base_dir=root)
+            exporter = approval_export.ApprovalExporter(base_dir=root, retry_delays=())
             lead = {'name':'Synthetic','screenshots':[{'path_thumbnail':'https://example.test/image.jpg'}]}
             marker = os.path.join(root,'Synthetic_1','.media-unavailable.json')
             with patch.object(approval_export,'_scrape_status',return_value='seeded'), \
@@ -28,6 +28,45 @@ class MediaReadinessTest(unittest.TestCase):
                     self.assertEqual(os.path.isfile(marker),code in (404,410))
                     self.assertFalse(os.path.exists(os.path.join(root,'Synthetic_1','.complete')))
             exporter.close()
+
+    def _jpeg(self):
+        image = io.BytesIO(); Image.new('RGB',(4,4)).save(image,format='JPEG')
+        return image.getvalue()
+
+    def _lead(self):
+        return {'name':'Synthetic','screenshots':json.dumps([{'path_thumbnail':'https://example.test/a.jpg'}])}
+
+    def test_dropped_connection_is_retried_at_close_and_the_lead_is_staged(self):
+        # Every per-image attempt in the first pass drops (as the nightly run's SSL EOF
+        # did); the end-of-run retry pass then succeeds, so no error is reported.
+        drop = urllib.error.URLError(ConnectionResetError('EOF occurred in violation of protocol'))
+        calls = [drop]*5 + [io.BytesIO(self._jpeg())]
+        with tempfile.TemporaryDirectory() as root:
+            exporter = approval_export.ApprovalExporter(base_dir=root, retry_delays=(0, 0))
+            with patch.object(approval_export,'_scrape_status',return_value='seeded'), \
+                 patch.object(approval_export.pipeline,'read_lead',return_value=self._lead()), \
+                 patch.object(approval_export.time,'sleep'), \
+                 patch.object(approval_export.urllib.request,'urlopen',side_effect=calls) as opened:
+                exporter.submit(1)
+                exported, errors = exporter.close()
+            self.assertEqual((exported, errors), (1, []))
+            self.assertEqual(opened.call_count, 6)
+            validate_export(os.path.join(root,'Synthetic_1'))
+
+    def test_missing_image_is_not_retried_and_persistent_drops_still_fail(self):
+        with tempfile.TemporaryDirectory() as root:
+            for side_effect, transient in ((urllib.error.HTTPError('url',404,'gone',{},None), False),
+                                           (urllib.error.URLError(TimeoutError('timed out')), True)):
+                exporter = approval_export.ApprovalExporter(base_dir=root, retry_delays=(0, 0))
+                with patch.object(approval_export,'_scrape_status',return_value='seeded'), \
+                     patch.object(approval_export.pipeline,'read_lead',return_value=self._lead()), \
+                     patch.object(approval_export.time,'sleep'), \
+                     patch.object(approval_export.urllib.request,'urlopen',side_effect=side_effect) as opened:
+                    exporter.submit(1)
+                    exported, errors = exporter.close()
+                self.assertEqual(exported, 0)
+                self.assertEqual([appid for appid, _ in errors], [1])  # reported once, not per pass
+                self.assertEqual(opened.call_count, 15 if transient else 5)
 
     def test_brackets_in_game_name_do_not_hide_source_images(self):
         with tempfile.TemporaryDirectory() as root:

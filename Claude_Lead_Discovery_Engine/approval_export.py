@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -81,12 +82,20 @@ class ApprovalExporter:
     the others or the run.
     """
 
+    # Waits (seconds) before each end-of-run retry pass over leads whose export hit a
+    # transient network error (dropped connection, timeout, 5xx). One flaky download
+    # should not leave a lead without media and mark the whole nightly run failed.
+    RETRY_PASS_DELAYS = (15, 60)
+
     def __init__(self, base_dir=DEFAULT_BASE, status="seeded", max_workers=8,
-                 timeout=20, retries=3):
+                 timeout=20, retries=5, retry_delays=RETRY_PASS_DELAYS):
         self.base_dir = base_dir
         self.status = status        # only leads with this scrape_status get staged
         self.timeout = timeout
         self.retries = retries
+        self.retry_delays = tuple(retry_delays)
+        self._lock = threading.Lock()
+        self._transient = {}    # appid -> lead whose export failed on a retryable error
         self._pool = ThreadPoolExecutor(max_workers=max_workers,
                                         thread_name_prefix="approval")
         self._futures = []
@@ -102,7 +111,28 @@ class ApprovalExporter:
         The count is derived from task results, so it can't race."""
         self._pool.shutdown(wait=wait)
         exported = sum(1 for f in self._futures if f.result() is True)
+        if wait:
+            exported += self._retry_transient()
         return exported, self.errors
+
+    def _retry_transient(self):
+        """Re-export leads that failed on a transient error, after a pause, so a
+        brief network drop heals within the same run. Returns how many now staged."""
+        recovered = 0
+        for delay in self.retry_delays:
+            with self._lock:
+                pending, self._transient = self._transient, {}
+            if not pending:
+                break
+            print(f"  Retrying media export for {len(pending)} lead(s) in {delay}s "
+                  f"after transient errors ...", flush=True)
+            time.sleep(delay)
+            with self._lock:
+                self.errors = [e for e in self.errors if e[0] not in pending]
+            for appid, lead in pending.items():
+                if self.export_lead(appid, lead):
+                    recovered += 1
+        return recovered
 
     # -- worker ----------------------------------------------------------
     def _export_one(self, appid):
@@ -149,7 +179,10 @@ class ApprovalExporter:
             if unavailable and isinstance(e, urllib.error.HTTPError) and e.code in (404, 410):
                 with open(unavailable, "w", encoding="utf-8") as f:
                     json.dump({"appid": appid, "http_status": e.code}, f)
-            self.errors.append((appid, repr(e)))
+            with self._lock:
+                self.errors.append((appid, repr(e)))
+                if _is_transient(e):
+                    self._transient[appid] = lead
             return False
 
     def _download(self, url, dest):
@@ -162,7 +195,7 @@ class ApprovalExporter:
                 os.remove(dest)
         temporary = dest + '.part'
         req = urllib.request.Request(url, headers={"User-Agent": UA})
-        for attempt in range(self.retries):
+        for attempt in range(self.retries):  # backoff 2, 4, 8, 16s (about 30s in all)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as r, \
                         open(temporary, "wb") as f:
@@ -180,7 +213,15 @@ class ApprovalExporter:
                     if os.path.exists(dest):
                         os.remove(dest)     # don't leave a half-written file
                     raise
-                time.sleep(1.5 * (attempt + 1))
+                time.sleep(2 ** (attempt + 1))
+
+
+def _is_transient(error):
+    """Network-level failures worth retrying later. A 4xx (except 408/429) means
+    the image is really missing or refused, so retrying would not help."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (408, 429) or error.code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, OSError))
 
 
 def _scrape_status(appid):
