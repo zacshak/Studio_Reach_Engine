@@ -83,7 +83,8 @@ All local/manual commands still exist through the one launcher: `python SRE.py <
   records the override, e.g. `Passed by user (AI flagged: …)`. Deleting a row deletes its
   triage record with it.
 - **Social enrichment**: `Require_Socials=1` queues MCP research.
-  `Socials_Data` stores X, LinkedIn, Instagram, Discord, and Website JSON.
+  `Socials_Data` stores X, LinkedIn, Instagram, TikTok, Discord, and Website JSON
+  (rows saved before TikTok was added have no TikTok key, read as null).
   `Socials_Request_ID` is nullable TEXT reserved for Send click deduplication.
 
 Media (screenshots, sprite sheet, manifest with the drafted mail) lives in
@@ -197,7 +198,7 @@ each skipped game with a reason. Details: `db-mcp/README.md`.
 
 ### Social research through MCP
 The Send button queues the click's `Scheduled` snapshot once per lead.
-The calling coding agent researches X, LinkedIn, Instagram, Discord, and Website,
+The calling coding agent researches X, LinkedIn, Instagram, TikTok, Discord, and Website,
 then saves using MCP through the scoped review backend. A successful save clears `Require_Socials`.
 Sending mail does not clear the request or its saved data.
 There is no socials dashboard, manual ReqSocial action, or socials GitHub Actions job.

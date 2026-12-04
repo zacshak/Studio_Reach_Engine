@@ -50,3 +50,19 @@ test('social input forbids extra fields, fabricated platform domains, credential
     {...result,Website:'javascript:alert(1)'},{...result,Website:'https://u:p@example.com'},
     {...result,Discord:'not a URL'},{}])assert.throws(()=>validateSocials(data));
 });
+test('TikTok is a sixth field: optional for older callers, domain checked, unknown keys still rejected',()=>{
+  assert.deepEqual(validateSocials(result),{...result,TikTok:null});
+  const withTikTok={...result,TikTok:'https://www.tiktok.com/@synthetic'};
+  assert.equal(validateSocials(withTikTok).TikTok,'https://www.tiktok.com/@synthetic');
+  assert.deepEqual(Object.keys(validateSocials(withTikTok)),['X','LinkedIn','Instagram','TikTok','Discord','Website']);
+  assert.throws(()=>validateSocials({...result,TikTok:'https://example.invalid/@x'}),/unsupported domain/);
+  assert.throws(()=>validateSocials({...result,Email:'a@b.c'}),/exactly/);
+  const {X:_x,...missingX}=result;assert.throws(()=>validateSocials(missingX),/exactly/);
+});
+test('a row saved before TikTok existed still matches an identical retry that omits TikTok',async t=>{
+  const {db,run}=fixture(t);await migrateSocials({},run);await run({},[queueSocialsStatement()]);
+  const request_id=db.prepare('SELECT Socials_Request_ID FROM scrape_tracker WHERE appid=1').get().Socials_Request_ID;
+  db.prepare('UPDATE scrape_tracker SET Socials_Data=?,Require_Socials=0 WHERE appid=1').run(JSON.stringify(result));
+  assert.equal((await saveSocials({}, {appid:1,request_id,socials:result},run)).ok,true);
+  assert.equal((await saveSocials({}, {appid:1,request_id,socials:{...result,TikTok:null}},run)).ok,true);
+});
