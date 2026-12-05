@@ -807,7 +807,6 @@ function renderReplies(view) {
   }
   openReply = null;
   const unread = R.filter((x) => convStatus(x) === "unread").length;
-  const needs = R.filter((x) => convStatus(x) === "read").length;
   const toReview = R.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
   const refreshing = repliesRefreshAt && Date.now() - repliesRefreshAt < 240000;
   const bar = `<div class="bulk top">${sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${refreshing || writeBusy ? "disabled" : ""} onclick="refreshReplies()">${
@@ -824,7 +823,7 @@ function renderReplies(view) {
       <div class="snip">${escapeHtml(lastWho)}: ${escapeHtml((last.body || "").replace(/\s+/g, " ").slice(0, 160))}</div>
     </button>`; }).join("");
   paint(view, `${bar}${repliesError ? `<p>${escapeHtml(repliesError)}</p>` : ""}
-    <p class="meta">${R.length} conversation${R.length === 1 ? "" : "s"} · ${unread} unread · ${needs} need${needs === 1 ? "s" : ""} a reply · ${toReview} to review</p>
+    <p class="meta">${R.length} conversation${R.length === 1 ? "" : "s"} · ${unread} unread · ${toReview} to review</p>
     ${R.length ? `<div class="rlist">${items}</div>` : '<div class="empty">No replies yet.</div>'}`);
 }
 

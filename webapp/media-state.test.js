@@ -460,7 +460,8 @@ test('Replies view shows one entry per conversation with its state, opens the wh
   run("openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   let page = elements.get('#view').innerHTML;
-  assert.match(page, /3 conversations · 1 unread · 1 needs a reply/);
+  assert.match(page, /3 conversations · 1 unread · 3 to review<\/p>/);
+  assert.doesNotMatch(page, /needs? a reply/);
   assert.equal((page.match(/class="ritem /g) || []).length, 3);                   // not one per message
   assert.match(page, /class="ritem unread"[\s\S]*FixIt[\s\S]*3 messages[\s\S]*Michal: Love the physicalAnim project\./);
   assert.match(page, /pill read">Needs reply<\/span>[\s\S]*Spellout/);
