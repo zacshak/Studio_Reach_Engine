@@ -21,14 +21,15 @@ ps. <one short line, playful or curious, about a specific detail in the screensh
 
 Subject: question about <game name>
 
-yo <developer/studio name>,
+hey <developer/studio name>,
 
-<one specific design choice visible in the screenshots, said plainly like one dev to another, 1 sentence, no praise and no critique>. honestly was that on purpose or did it just end up that way?
+<one specific design choice visible in the screenshots, said plainly like one dev to another, 1 sentence, no praise and no critique>. was that a deliberate call or more of a happy accident?
 
 asking cause <the honest reason you're curious, a tradeoff or effect you noticed that choice creates for the player, phrased as a real question you want answered, 1 sentence>
 
-Best
-Meshak
+meshak
+
+ps. i'm a gameplay programmer too, came across <game name> while going through upcoming games on steam. this one stuck with me.
 
 -----------------------------------------------------------------------------------------------------------------------------------------------------
 
