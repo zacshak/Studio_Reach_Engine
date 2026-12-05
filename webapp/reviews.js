@@ -18,10 +18,11 @@ export const REVIEW_DECISIONS = ['replied', 'skipped', 'no_action', 'follow_up']
 export const REVIEWS_SQL = 'SELECT appid, reviewed_at, reviewed_through, decision, follow_up_after, note FROM reply_reviews';
 
 // reviewed_through defaults to the newest stored message of that game (the review covers everything
-// seen so far). The SELECT ... HAVING makes the upsert a no-op for a game with no conversation.
+// seen so far). GROUP BY yields no row for a game with no conversation, so the upsert is a no-op
+// there. (Turso's parser rejects HAVING without GROUP BY, so don't use that form.)
 export const SAVE_REVIEW_SQL = `INSERT INTO reply_reviews (appid, reviewed_at, reviewed_through, decision, follow_up_after, note)
   SELECT ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), coalesce(?, max(received_at)), ?, ?, ?
-  FROM mail_replies WHERE appid=? HAVING count(*) > 0
+  FROM mail_replies WHERE appid=? GROUP BY appid
   ON CONFLICT(appid) DO UPDATE SET reviewed_at=excluded.reviewed_at, reviewed_through=excluded.reviewed_through,
     decision=excluded.decision, follow_up_after=excluded.follow_up_after, note=excluded.note
   RETURNING appid, reviewed_at, reviewed_through, decision, follow_up_after, note`;
