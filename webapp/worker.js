@@ -4,10 +4,12 @@
 // wraps this handler; review actions update the page after server confirmation.
 //
 //   GET  /api/state   -> Home counts + all review views (1 DB round-trip + 1 R2 get)
-//   GET  /api/replies -> studio replies for the Replies view (newest first, with both mails)
+//   GET  /api/replies -> studio replies for the Replies view (newest first, with both mails,
+//                        each conversation's review record and review_state)
 //   POST /api/act     -> {action, ...} — triage_pass / pass / flag / accept / accept_many /
 //                        verify_status /
-//                        reject / reject_all / approve / approve_all / trigger
+//                        reject / reject_all / approve / approve_all / trigger /
+//                        review_conversations ({appid, decision, ...} or {reviews: [...]})
 //                        (409 + {refused: true} when the game's state does not allow it)
 //   POST /api/triage/save -> {criteria, results} AI recommendations (MCP submit_triage)
 //   GET  /media/<key> -> R2 passthrough (images + manifests), same-origin so no CORS/bot-block
@@ -25,6 +27,7 @@ import { rejectRows, cleanupJobs } from './deletion.js';
 import { autoSend, startSend } from './autosend.js';
 import { draftRequest } from './drafting.js';
 import { saveSocials, readSocialRequestBody, SOCIAL_FIELDS } from './socials.js';
+import { REVIEW_SCHEMA, REVIEWS_SQL, reviewMap, reviewState, saveReviews } from './reviews.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -168,7 +171,7 @@ export function conversationStatus(messages) {
   return 'read';
 }
 
-export function conversations(rows) {
+export function conversations(rows, reviews = {}, today) {
   const byGame = new Map();
   for (const row of rows) {
     if (!byGame.has(row.appid)) byGame.set(row.appid, []);
@@ -188,15 +191,15 @@ export function conversations(rows) {
       messages: msgs.map(({ reply_id, direction, from_name, from_addr, subject, received_at, status, body }) =>
         ({ reply_id, direction, from_name, from_addr, subject, received_at, status, body })),
     };
-  });
+  }).map(c => ({ ...c, review: reviews[c.appid] || null, review_state: reviewState(c, reviews[c.appid], today) }));
   return list.sort((a, b) => (Date.parse(b.last_at || '') || 0) - (Date.parse(a.last_at || '') || 0));
 }
 
 export async function repliesList(env, run = sql) {
-  const [rows] = await run(env, [[REPLIES_SQL]]);
+  const [, rows, reviews] = await run(env, [[REVIEW_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
   const replies = rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
     [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
-  return { conversations: conversations(replies) };
+  return { conversations: conversations(replies, reviewMap(reviews)) };
 }
 
 // appid -> {X, LinkedIn, Instagram, TikTok, Discord, Website} with only the saved http(s) links kept
@@ -379,6 +382,8 @@ async function act(env, body) {
       await dispatchWorkflow(env, "mark_read");
       return { ok: true, marked: changed.map(r => r[0]) };
     }
+    case "review_conversation": case "review_conversations": // Replies: record that a thread was reviewed
+      return saveReviews(env, body, sql);
     case "trigger": { // fire a GHA workflow (send / draft / verify ...) on master
       if (body.workflow === 'send') await startSend(env, sql);
       else await dispatchWorkflow(env, body.workflow);

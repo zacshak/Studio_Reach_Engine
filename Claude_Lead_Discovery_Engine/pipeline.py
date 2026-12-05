@@ -180,6 +180,17 @@ _MAIL_SEND_LOG_SCHEMA = """(
     sent_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )"""
 
+# One review per conversation (game): what was decided and up to which message. Same schema as
+# webapp/reviews.js REVIEW_SCHEMA, which also creates it on demand.
+_REPLY_REVIEWS_SCHEMA = """(
+    appid INTEGER PRIMARY KEY,
+    reviewed_at TEXT NOT NULL,
+    reviewed_through TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('replied','skipped','no_action','follow_up')),
+    follow_up_after TEXT,
+    note TEXT
+)"""
+
 # The conversation after our outreach, for the dashboard's Replies view. One row per message
 # (reply_id = its Message-ID): direction 'in' = the studio's message, 'out' = our own later
 # message in the same thread. status of an 'in' row: unread / read (the mailbox's read flag)
@@ -491,6 +502,7 @@ def init_tracker():
         conn.execute(f"CREATE TABLE IF NOT EXISTS mail_send_log {_MAIL_SEND_LOG_SCHEMA}")
         conn.execute(f"CREATE TABLE IF NOT EXISTS oauth_tokens {_OAUTH_TOKENS_SCHEMA}")
         conn.execute(f"CREATE TABLE IF NOT EXISTS mail_replies {_MAIL_REPLIES_SCHEMA}")
+        conn.execute(f"CREATE TABLE IF NOT EXISTS reply_reviews {_REPLY_REVIEWS_SCHEMA}")
         if "mark_read_pending" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
             # set by the dashboard's Mark as read; cleared once the mailbox has the read flag
             conn.execute("ALTER TABLE mail_replies ADD COLUMN mark_read_pending INTEGER NOT NULL DEFAULT 0")

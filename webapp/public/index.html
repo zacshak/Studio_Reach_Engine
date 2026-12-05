@@ -121,6 +121,13 @@
   .pill.unread { background: #1e3a8a; color: #bfdbfe; }
   .pill.read { background: #262b36; color: #c9d1dc; }
   .pill.replied { background: #064e3b; color: #a7f3d0; }
+  .pill.rv-none { background: transparent; color: #6b7280; border: 1px dashed #374151; }
+  .pill.rv-new, .pill.rv-due { background: #3b2f0b; color: #fde68a; }
+  .pill.rv-ok { background: transparent; color: #86efac; border: 1px solid #14532d; }
+  .review { border: 1px solid #262b36; border-radius: 10px; padding: .6rem .7rem; margin: .6rem 0; }
+  .review .row { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin-top: .4rem; }
+  .review select, .review input { padding: .4rem; border-radius: 8px; border: 1px solid #262b36; background: #161b26; color: #e6e6e6; }
+  .review input.note { flex: 1 1 14rem; min-width: 0; }
   .rmsg { background: #161b26; border: 1px solid #262b36; border-radius: 10px; padding: .8rem 1rem; margin-top: .8rem; }
   .rmsg h3 { margin: 0 0 .3rem; font-size: .95rem; }
   .rmsg .hdr { color: #9aa4b2; font-size: .8rem; margin-bottom: .5rem; }
@@ -309,7 +316,7 @@ for (const view of SORT_VIEWS) {
   try { const saved = localStorage.getItem(`sre_${view}_sort`); if (LIST_SORTS.some(([k]) => k === saved)) listSort[view] = saved; } catch {}
 }
 // Replies order: latest studio message first (like an inbox), by state, or by when we pitched
-const REPLY_SORTS = [["received", "Date received"], ["state", "State"], ["pitched", "Date pitched"]];
+const REPLY_SORTS = [["received", "Date received"], ["state", "State"], ["pitched", "Date pitched"], ["review", "To review first"]];
 let replySort = "received";
 try { const saved = localStorage.getItem("sre_replies_sort"); if (REPLY_SORTS.some(([k]) => k === saved)) replySort = saved; } catch {}
 const sortSelect = (sorts, current, onchange) => `<label class="sortpick">⇅ Sort <select onchange="${onchange}">${
@@ -692,6 +699,7 @@ function convStatus(c) {
 }
 // latest studio message (falls back to the latest message), when we pitched, and state order
 const STATE_ORDER = { unread: 0, read: 1, replied: 2 };
+const REVIEW_ORDER = { new_activity: 0, follow_up_due: 1, unreviewed: 2, reviewed: 3 };
 const timeOr = (v) => { const t = parseTime(v); return Number.isFinite(t) ? t : null; };
 const lastReceived = (c) => timeOr(c.messages.filter((m) => m.direction !== "out").at(-1)?.received_at
   ?? c.messages.at(-1)?.received_at);
@@ -700,12 +708,45 @@ function sortedReplies() {
   const received = (a, b) => desc(lastReceived(a), lastReceived(b));
   if (replySort === "state") return list.sort((a, b) => STATE_ORDER[convStatus(a)] - STATE_ORDER[convStatus(b)] || received(a, b));
   if (replySort === "pitched") return list.sort((a, b) => desc(timeOr(a.our_sent_at), timeOr(b.our_sent_at)) || received(a, b));
+  if (replySort === "review") return list.sort((a, b) => REVIEW_ORDER[a.review_state || "unreviewed"] - REVIEW_ORDER[b.review_state || "unreviewed"] || received(a, b));
   return list.sort(received);
 }
 function setReplySort(key) {
   if (!REPLY_SORTS.some(([k]) => k === key)) return;
   replySort = key;
   try { localStorage.setItem("sre_replies_sort", key); } catch {}
+  renderedHTML = null; render();
+}
+// Reply reviews: whether a thread was looked at and what was decided (worker reviews.js)
+const REVIEW_DECISION_LABEL = { replied: "Replied", skipped: "Skipped", no_action: "No action", follow_up: "Follow up" };
+function reviewPill(c) {
+  const r = c.review, state = c.review_state || (r ? "reviewed" : "unreviewed");
+  if (state === "unreviewed") return '<span class="pill rv-none">Not reviewed</span>';
+  if (state === "new_activity") return '<span class="pill rv-new">New since review</span>';
+  if (state === "follow_up_due") return `<span class="pill rv-due">Follow-up due ${escapeHtml(r.follow_up_after || "")}</span>`;
+  const label = r.decision === "follow_up" ? `Follow up ${r.follow_up_after || ""}` : REVIEW_DECISION_LABEL[r.decision] || r.decision;
+  return `<span class="pill rv-ok">✓ Reviewed · ${escapeHtml(label)}</span>`;
+}
+function reviewBox(c) {
+  const r = c.review;
+  const current = r ? `${reviewPill(c)} on ${escapeHtml(fmtShort(r.reviewed_at))}${r.note ? ` · ${escapeHtml(r.note)}` : ""}`
+                    : reviewPill(c);
+  const opt = (k) => `<option value="${k}" ${r?.decision === k ? "selected" : ""}>${REVIEW_DECISION_LABEL[k]}</option>`;
+  return `<div class="review"><div class="meta">Review: ${current}</div>
+    <div class="row"><select id="rv-decision" aria-label="Review decision">${Object.keys(REVIEW_DECISION_LABEL).map(opt).join("")}</select>
+      <input type="date" id="rv-after" aria-label="Follow up on" value="${escapeHtml(r?.follow_up_after || "")}" title="Follow-up date (only for Follow up)">
+      <input class="note" id="rv-note" maxlength="500" placeholder="Note (why, what's next)" value="${escapeHtml(r?.note || "")}">
+      <button ${writeBusy ? "disabled" : ""} onclick="saveReview(${c.appid})">Save review</button></div></div>`;
+}
+async function saveReview(appid) {
+  const val = (id) => document.querySelector(id)?.value || "";
+  const decision = val("#rv-decision"), after = val("#rv-after"), note = val("#rv-note").trim();
+  if (decision === "follow_up" && !after) { toast("Pick a follow-up date for Follow up.", "info"); return; }
+  const extra = { appid, decision, note: note || null, follow_up_after: decision === "follow_up" ? after : null };
+  if (await api("review_conversation", extra)) {
+    toast("Review saved.", "info");
+    await loadReplies();
+  }
   renderedHTML = null; render();
 }
 function showReply(appid) { openReply = appid; oursOpen = false; renderedHTML = null; render(); globalThis.scrollTo?.(0, 0); }
@@ -755,6 +796,7 @@ function renderReplies(view) {
         <div class="meta">${pill} · ${c.messages.length} message${c.messages.length === 1 ? "" : "s"} after your pitch ·
           <a href="https://store.steampowered.com/app/${c.appid}/" target="_blank" rel="noopener">Steam page 🔗</a></div>
         ${socialsHtml(c.appid)}
+        ${reviewBox(c)}
         <details class="rmsg mine ours" ${oursOpen ? "open" : ""} ontoggle="oursOpen=this.open"><summary><h3>Your pitch</h3>
           <span class="hdr">From ${escapeHtml(c.mailbox)} · ${escapeHtml(fmtLong(c.our_sent_at))}</span></summary>
           <div class="hdr">${escapeHtml(c.our_subject || "")}</div>
@@ -766,6 +808,7 @@ function renderReplies(view) {
   openReply = null;
   const unread = R.filter((x) => convStatus(x) === "unread").length;
   const needs = R.filter((x) => convStatus(x) === "read").length;
+  const toReview = R.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
   const refreshing = repliesRefreshAt && Date.now() - repliesRefreshAt < 240000;
   const bar = `<div class="bulk top">${sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${refreshing || writeBusy ? "disabled" : ""} onclick="refreshReplies()">${
     refreshing ? "🔄 Checking mailboxes…" : "🔄 Refresh replies"}</button></div>`;
@@ -774,14 +817,14 @@ function renderReplies(view) {
     const lastWho = last.direction === "out" ? "You" : (last.from_name || last.from_addr || "");
     return `
     <button class="ritem ${status}" onclick="showReply(${x.appid})">
-      <div class="top"><span class="pill ${status}">${STATUS_LABEL[status]}</span>
+      <div class="top"><span class="pill ${status}">${STATUS_LABEL[status]}</span>${reviewPill(x)}
         <span class="game">${escapeHtml(x.game_name || String(x.appid))}</span>
         <span class="count">· ${x.messages.length} message${x.messages.length === 1 ? "" : "s"}</span>
         <span class="when">${escapeHtml(fmtShort(last.received_at))}</span></div>
       <div class="snip">${escapeHtml(lastWho)}: ${escapeHtml((last.body || "").replace(/\s+/g, " ").slice(0, 160))}</div>
     </button>`; }).join("");
   paint(view, `${bar}${repliesError ? `<p>${escapeHtml(repliesError)}</p>` : ""}
-    <p class="meta">${R.length} conversation${R.length === 1 ? "" : "s"} · ${unread} unread · ${needs} need${needs === 1 ? "s" : ""} a reply</p>
+    <p class="meta">${R.length} conversation${R.length === 1 ? "" : "s"} · ${unread} unread · ${needs} need${needs === 1 ? "s" : ""} a reply · ${toReview} to review</p>
     ${R.length ? `<div class="rlist">${items}</div>` : '<div class="empty">No replies yet.</div>'}`);
 }
 

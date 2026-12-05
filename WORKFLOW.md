@@ -133,7 +133,8 @@ choice in the browser):
 
 Replies has its own **⇅ Sort**: **Date received** (default, the studio's latest message,
 newest first; your own answers don't move a thread), **State** (Unread, Needs reply, Replied,
-newest first within each), and **Date pitched** (when the outreach mail went out, newest first).
+newest first within each), **Date pitched** (when the outreach mail went out, newest first),
+and **To review first** (see *Reply reviews* below).
 
 ### 🏠 Home — control panel
 **Deleted by mistake?** Ask an agent to run the MCP tool `restore_games` with the appids
@@ -339,6 +340,28 @@ in order, the studio's (`direction='in'`) and your own answers in the same threa
 (`direction='out'`). Its state comes from the latest message: **Unread** (a studio message is
 unread), **Needs reply** (you've read it, your turn), **Replied** (you sent the last message).
 *Mark as read* marks the whole conversation read, here and in the mailbox.
+
+### Reply reviews (`reply_reviews`)
+A review records that a conversation was looked at and what was decided, so a later scan only
+covers what is new. One row per game: `reviewed_at`, `reviewed_through` (the time of the newest
+message the review covered; by default the newest stored message of that game), `decision`
+and an optional `note` (max 500 characters):
+
+- **replied**: we answered.
+- **skipped**: chose not to answer, e.g. an unpaid offer.
+- **no_action**: nothing to answer (auto-reply, polite no, or we already wrote last).
+- **follow_up**: nudge them on or after `follow_up_after` (YYYY-MM-DD, required).
+
+Each conversation gets a `review_state`: **Not reviewed**, **New since review** (a studio
+message arrived after `reviewed_through`), **Follow-up due** (the follow-up date has come) or
+**✓ Reviewed** (nothing to do). The next scan covers everything except ✓ Reviewed. The Replies
+view shows the state on each thread, counts how many are left "to review", sorts them first
+with **To review first**, and has a *Save review* form in the open thread.
+
+Writes go through `POST /api/act` with `review_conversation(s)`: either `{appid, decision, note?,
+follow_up_after?, reviewed_through?}` or `{reviews: [...]}` (at most 200, one per appid). Saving
+again replaces the game's review. A game with no conversation is reported in `missing` and
+not stored. The table is created on demand (webapp `reviews.js`) and by the Python schema setup.
 
 ---
 
