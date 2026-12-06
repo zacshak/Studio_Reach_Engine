@@ -1,0 +1,33 @@
+name: Verify email list
+
+# Manual, read-only: checks a pasted list of addresses with the same chain used at Accept
+# (own SMTP check, then QEV, then Abstract). No database writes, no mail sent. Results are
+# in the run's summary and log. Each address SMTP cannot settle spends one QEV credit.
+on:
+  workflow_dispatch:
+    inputs:
+      emails:
+        description: "Addresses, separated by spaces, commas or new lines (max 100)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install --quiet dnspython==2.7.0
+      - name: Verify
+        env:
+          EMAILS: ${{ inputs.emails }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          QEV_API_KEY: ${{ secrets.QEV_API_KEY }}
+          ABSTRACT_API_KEY: ${{ secrets.ABSTRACT_API_KEY }}
+        run: printf '%s' "$EMAILS" | python -u -m Email_Verifier.verify_list

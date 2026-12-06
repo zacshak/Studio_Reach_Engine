@@ -307,6 +307,10 @@ Port 25 must be reachable: it is on GitHub-hosted runners, usually not on home n
 `python Email_Verifier/verify_single.py ADDRESS [--smtp-only | --qev]` checks one address;
 `python Email_Verifier/verify_bulk.py FILE.csv [--smtp-only | --qev]` checks a CSV (`email` column)
 and writes `FILE_verified.csv` with result, reason, accept_all and source columns.
+To check a pasted list of addresses that are not games (no database, no mail sent), run the
+manual **Verify email list** workflow (`verify-emails.yml`, `Email_Verifier/verify_list.py`) with
+the addresses as its input (max 100); the verdict table (send / do not send / unknown) is in the
+run summary and log.
 
 **Bounces** (`Mail_Sender/bounces.py`, nightly in `review-mails.yml` before the reply
 scan): reads bounce notices
