@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   approveStmt, VIEW_SQL, homeCounts, sql, updateJSON, REPLIES_SQL, repliesList, MARK_READ_SQL,
-  MARK_CONVERSATION_READ_SQL, conversations, conversationStatus,
+  MARK_CONVERSATION_READ_SQL, conversations, conversationStatus, hranaStmt,
 } from "./worker.js";
 import worker from "./worker.js";
 
@@ -421,4 +421,10 @@ test('socialsMap keeps only saved http(s) links and drops empty games', async ()
   ]);
   assert.deepEqual(out, { 5574450: { X: 'https://x.com/a', Discord: 'https://discord.gg/b' }, 3: { TikTok: 'https://www.tiktok.com/@c' } });
   assert.match(VIEW_SQL.socials, /Socials_Data/);
+});
+
+test('null and undefined args go to Turso as SQL NULL, never the text "null"', () => {
+  assert.deepEqual(hranaStmt(['Q', null, undefined, 5, 'x', 0, '']).args, [
+    { type: 'null' }, { type: 'null' }, { type: 'integer', value: '5' }, { type: 'text', value: 'x' },
+    { type: 'integer', value: '0' }, { type: 'text', value: '' }]);
 });

@@ -31,12 +31,15 @@ import { REVIEW_SCHEMA, REVIEWS_SQL, reviewMap, reviewState, saveReviews } from 
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
-const hranaStmt = ([q, ...args]) => ({
+// null/undefined must go as SQL NULL: String(null) would store the text 'null'.
+export const hranaStmt = ([q, ...args]) => ({
   sql: q,
   args: args.map((v) =>
-    typeof v === "number"
-      ? { type: "integer", value: String(v) }
-      : { type: "text", value: String(v) }),
+    v == null
+      ? { type: "null" }
+      : typeof v === "number"
+        ? { type: "integer", value: String(v) }
+        : { type: "text", value: String(v) }),
 });
 
 async function sql(env, stmts, atomic = false) {
