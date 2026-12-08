@@ -51,7 +51,8 @@ export function reviewState(conversation, review, today = new Date().toISOString
 
 function checkReview(r) {
   const appid = r?.appid;
-  if (!Number.isSafeInteger(appid) || appid <= 0) throw new Refused('Each review needs a valid appid.');
+  // a game (> 0) or a direct outreach mail (< 0, see direct.js)
+  if (!Number.isSafeInteger(appid) || appid === 0) throw new Refused('Each review needs a valid appid.');
   if (!REVIEW_DECISIONS.includes(r.decision)) throw new Refused(`decision must be one of ${REVIEW_DECISIONS.join(', ')}.`);
   const note = r.note == null || r.note === '' ? null : r.note;
   if (note !== null && (typeof note !== 'string' || note.length > 500)) throw new Refused('note must be text of at most 500 characters.');

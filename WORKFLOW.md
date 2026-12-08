@@ -367,6 +367,24 @@ follow_up_after?, reviewed_through?}` or `{reviews: [...]}` (at most 200, one pe
 again replaces the game's review. A game with no conversation is reported in `missing` and
 not stored. The table is created on demand (webapp `reviews.js`) and by the Python schema setup.
 
+### Direct outreach (`direct_outreach`)
+Mails sent by hand, outside the SRE send run, to studios that are not leads (e.g. a careers
+inbox) are tracked here so their replies still reach the Replies view. One row per mail:
+`campaign` (e.g. "Strategy 12"), `studio`, `contact`, `email`, `mailbox` (the sending
+mailbox, which must be one SRE can read), `subject`, `message_id` (the mail's RFC Message-ID,
+unique), `sent_at`.
+
+- **Conversation key:** `-id`. A negative key in `mail_replies` / `reply_reviews` is a direct
+  mail and can never collide with a Steam appid (webapp `direct.js`).
+- **Reply scan:** the nightly review (and the Refresh button) follows every direct mail's
+  thread in its mailbox with the same matching rule as SRE mails (`pipeline.direct_threads`).
+  Only threads with a reply are stored, and no lead's status is touched.
+- **Replies view:** the thread is named after the studio, carries a ✉️ campaign tag instead of
+  a Steam link, and can be marked read and reviewed like any other conversation.
+- **Register a mail:** `pipeline.add_direct_outreach(campaign, studio, email, mailbox,
+  message_id, sent_at, contact=, subject=)` (idempotent on `message_id`). Also label the thread
+  with the campaign name in Gmail so it is easy to find there.
+
 ---
 
 ## Cold-mail templates (in R2)

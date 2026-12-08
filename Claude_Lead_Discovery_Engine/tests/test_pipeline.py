@@ -74,6 +74,19 @@ class PipelineTest(unittest.TestCase):
         return sqlite3.connect(self.db)
 
     # ---- schema / init -------------------------------------------------
+    def test_direct_outreach_is_registered_once_and_listed_as_negative_threads(self):
+        key = pipeline.add_direct_outreach("Strategy 12", "Studio X", "Jobs@X.example", "Me@Mail.example",
+                                           "abc@mail.gmail.com", "2026-12-08T11:45:05Z", contact="Ann")
+        self.assertLess(key, 0)
+        # same Message-ID again: updated in place, not a second row; brackets added once
+        again = pipeline.add_direct_outreach("Strategy 12", "Studio X2", "jobs@x.example", "me@mail.example",
+                                             "<abc@mail.gmail.com>", "2026-12-08T11:45:05Z")
+        self.assertEqual(again, key)
+        self.assertEqual(pipeline.direct_threads(),
+                         [(key, "jobs@x.example", "<abc@mail.gmail.com>", "2026-12-08T11:45:05Z", "me@mail.example")])
+        with self.assertRaises(ValueError):
+            pipeline.add_direct_outreach("Strategy 12", "", "a@b.c", "m@b.c", "<x@y>", "2026-12-08T00:00:00Z")
+
     def test_release_date_trigger_and_seed_preserve_steam_text(self):
         for i, date in enumerate(("Nov 2, 2026", "To be announced", "Q1 2027", "", None)):
             for trigger in (True, False):
