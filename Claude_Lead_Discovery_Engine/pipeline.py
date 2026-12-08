@@ -191,6 +191,24 @@ _REPLY_REVIEWS_SCHEMA = """(
     note TEXT
 )"""
 
+# Direct outreach: mails sent by hand (outside the SRE send run) to studios that are not leads
+# in scrape_tracker, e.g. careers inboxes. The nightly reply scan follows their threads like
+# SRE mails. Their conversation key in mail_replies / reply_reviews is -id (negative, so it can
+# never collide with a Steam appid). Same schema as webapp/direct.js DIRECT_SCHEMA.
+_DIRECT_OUTREACH_SCHEMA = """(
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign   TEXT NOT NULL,
+    studio     TEXT NOT NULL,
+    contact    TEXT,
+    email      TEXT NOT NULL,
+    mailbox    TEXT NOT NULL,
+    subject    TEXT,
+    message_id TEXT NOT NULL UNIQUE,
+    sent_at    TEXT NOT NULL,
+    note       TEXT,
+    added_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)"""
+
 # The conversation after our outreach, for the dashboard's Replies view. One row per message
 # (reply_id = its Message-ID): direction 'in' = the studio's message, 'out' = our own later
 # message in the same thread. status of an 'in' row: unread / read (the mailbox's read flag)
@@ -503,6 +521,7 @@ def init_tracker():
         conn.execute(f"CREATE TABLE IF NOT EXISTS oauth_tokens {_OAUTH_TOKENS_SCHEMA}")
         conn.execute(f"CREATE TABLE IF NOT EXISTS mail_replies {_MAIL_REPLIES_SCHEMA}")
         conn.execute(f"CREATE TABLE IF NOT EXISTS reply_reviews {_REPLY_REVIEWS_SCHEMA}")
+        conn.execute(f"CREATE TABLE IF NOT EXISTS direct_outreach {_DIRECT_OUTREACH_SCHEMA}")
         if "mark_read_pending" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
             # set by the dashboard's Mark as read; cleared once the mailbox has the read flag
             conn.execute("ALTER TABLE mail_replies ADD COLUMN mark_read_pending INTEGER NOT NULL DEFAULT 0")
@@ -1132,6 +1151,38 @@ def replied_threads():
             "JOIN mail_send_attempt a ON a.appid=s.appid "
             "WHERE s.Mail_status='Replied' AND a.message_id IS NOT NULL "
             "AND a.message_id!='' ORDER BY s.appid").fetchall()
+
+
+def direct_threads():
+    """(-id, email, our Message-ID, sent time, sending mailbox) for every direct outreach mail,
+    in the shape of replied_threads(). All are scanned (not only answered ones): a direct mail
+    has no Replied state of its own, and replies.sync_account stores only threads with replies."""
+    _ensure()
+    with closing(_ro()) as conn:
+        return [(-int(i), email, mid, sent_at, mailbox) for i, email, mid, sent_at, mailbox in conn.execute(
+            "SELECT id, email, message_id, sent_at, mailbox FROM direct_outreach ORDER BY id").fetchall()]
+
+
+def add_direct_outreach(campaign, studio, email, mailbox, message_id, sent_at,
+                        contact=None, subject=None, note=None):
+    """Register one hand-sent mail (idempotent on message_id). Returns its conversation key (-id)."""
+    if not (campaign and studio and email and mailbox and message_id and sent_at):
+        raise ValueError("campaign, studio, email, mailbox, message_id and sent_at are required")
+    mid = message_id.strip()
+    if not (mid.startswith("<") and mid.endswith(">")):
+        mid = f"<{mid.strip('<>')}>"
+    _ensure()
+    with closing(_rw()) as conn:
+        conn.execute("INSERT INTO direct_outreach (campaign, studio, contact, email, mailbox, subject, "
+                     "message_id, sent_at, note) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id) DO "
+                     "UPDATE SET campaign=excluded.campaign, studio=excluded.studio, contact=excluded.contact, "
+                     "email=excluded.email, mailbox=excluded.mailbox, subject=excluded.subject, "
+                     "sent_at=excluded.sent_at, note=excluded.note",
+                     (campaign, studio, contact, email.strip().lower(), mailbox.strip().lower(), subject,
+                      mid, sent_at, note))
+        conn.commit()
+        row = conn.execute("SELECT id FROM direct_outreach WHERE message_id=?", (mid,)).fetchone()
+    return -int(row[0])
 
 
 def stored_our_message(appid):

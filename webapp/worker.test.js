@@ -1,4 +1,5 @@
 import { REVIEW_SCHEMA, REVIEWS_SQL } from './reviews.js';
+import { DIRECT_SCHEMA } from './direct.js';
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -342,20 +343,27 @@ test('replies list groups every message of a game into one conversation, in orde
     'meshak@xrevise.cc', direction === 'out' ? 'Meshak' : 'Michal', from, 'Re: FixIt', when, status, body,
     direction === 'out' ? null : 'FixIt?', direction === 'out' ? null : 'hey', direction === 'out' ? null : '2026-11-12T12:30:34Z',
     '2026-11-22 10:00:00', direction];
-  const run = async (_env, stmts) => { asked = stmts; return [[], [   // newest first, as REPLIES_SQL orders them
+  const run = async (_env, stmts) => { asked = stmts; return [[], [], [   // newest first, as REPLIES_SQL orders them
+    [...row('<d1@x>', -3, '2026-11-18T09:00:00Z', 'unread', 'We are hiring.', 'in', 'jobs@studio.co').slice(0, 2), 'Studio Co',
+      ...row('<d1@x>', -3, '2026-11-18T09:00:00Z', 'unread', 'We are hiring.', 'in', 'jobs@studio.co').slice(3), 'Strategy 12', 'Ann', 'jobs@studio.co'],
     row('<r2@x>', 7, '2026-11-21T09:00:00Z', 'unread', 'Thanks, looking now.', 'in'),
     row('<f@me>', 7, '2026-11-20T09:00:00Z', 'sent', 'Here is my portfolio', 'out', 'meshak@xrevise.cc'),
     row('<o@x>', 8, '2026-11-19T15:00:00Z', 'read', 'Hello', null),          // legacy row: no direction
     row('<r1@x>', 7, '2026-11-19T14:32:54Z', 'replied', 'Send me your portfolio.', 'in')],
     [['7', '2026-11-20T10:00:00Z', '2026-11-20T09:00:00Z', 'replied', null, 'sent portfolio']]]; };
   const { conversations: list } = await repliesList({}, run);
-  assert.deepEqual(asked, [[REVIEW_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
+  assert.deepEqual(asked, [[REVIEW_SCHEMA], [DIRECT_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
   assert.equal(list[0].review.decision, 'replied');
   assert.equal(list[0].review_state, 'new_activity');                     // the studio wrote again after the review
   assert.equal(list[1].review, null);
   assert.equal(list[1].review_state, 'unreviewed');
   assert.match(REPLIES_SQL, /coalesce\(r\.direction,'in'\)/);
-  assert.deepEqual(list.map(c => c.appid), [7, 8]);                      // latest activity first
+  assert.deepEqual(list.map(c => c.appid), [7, 8, -3]);                  // latest activity first
+  const direct = list[2];                                                 // a hand-sent direct outreach mail
+  assert.deepEqual([direct.kind, direct.game_name, direct.campaign, direct.contact, direct.outreach_email],
+    ['direct', 'Studio Co', 'Strategy 12', 'Ann', 'jobs@studio.co']);
+  assert.equal(list[0].kind, 'game');
+  assert.equal(list[0].campaign, null);
   const fix = list[0];
   assert.deepEqual(fix.messages.map(m => [m.reply_id, m.direction]), [['<r1@x>', 'in'], ['<f@me>', 'out'], ['<r2@x>', 'in']]);
   assert.equal(fix.status, 'unread');

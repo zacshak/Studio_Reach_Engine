@@ -117,18 +117,38 @@ class MatcherTest(unittest.TestCase):
 class ReviewTest(unittest.TestCase):
     """mailer.review() end to end against the fake server."""
 
-    def run_review(self, server, evidence):
+    def run_review(self, server, evidence, direct=()):
         with patch.object(mailer, "_load_env"), \
                 patch.dict(os.environ, {"GMAIL_USER": ME, "GMAIL_APP_PASSWORD": "fake"}), \
                 patch.object(mailer.pipeline, "reply_evidence", return_value=evidence), \
                 patch.object(mailer.pipeline, "sender_accounts", return_value=[]), \
                 patch.object(mailer.pipeline, "replied_threads", return_value=[]), \
+                patch.object(mailer.pipeline, "direct_threads", return_value=list(direct)), \
+                patch.object(mailer.pipeline, "stored_our_message", return_value=None), \
+                patch.object(mailer.pipeline, "save_reply", side_effect=self.saved.append), \
                 patch.object(mailer.pipeline, "set_mail_status") as status, \
                 patch.object(mailer, "_scan_bounces") as self.bounces, \
                 patch.object(mailer.imaplib, "IMAP4_SSL", return_value=server) as connect, \
                 patch("builtins.print"):
             code = mailer.review()
         return code, status, connect
+
+    def setUp(self):
+        self.saved = []
+
+    def test_direct_outreach_reply_is_stored_under_its_negative_key_and_no_game_changes(self):
+        server = FakeImap({"INBOX": [self.reply("Hiring <jobs@studio.example>")]})
+        code, status, _ = self.run_review(server, [], direct=[(-7, "jobs@studio.example", OURS, STARTED, ME)])
+        self.assertEqual(code, 0)
+        status.assert_not_called()                       # no scrape_tracker row to mark Replied
+        self.assertEqual([r["appid"] for r in self.saved], [-7])
+        self.assertEqual(self.saved[0]["from_addr"], "jobs@studio.example")
+        self.assertTrue(server.peeked_only)
+
+    def test_direct_outreach_without_a_reply_stores_nothing(self):
+        server = FakeImap({"INBOX": [self.reply(ref="<someone-else@example.com>")]})
+        self.run_review(server, [], direct=[(-7, "jobs@studio.example", OURS, STARTED, ME)])
+        self.assertEqual(self.saved, [])
 
     def evidence(self, *extra):
         return [(1, "studio@example.com", OURS, STARTED), *extra]

@@ -28,6 +28,7 @@ import { autoSend, startSend } from './autosend.js';
 import { draftRequest } from './drafting.js';
 import { saveSocials, readSocialRequestBody, SOCIAL_FIELDS } from './socials.js';
 import { REVIEW_SCHEMA, REVIEWS_SQL, reviewMap, reviewState, saveReviews } from './reviews.js';
+import { DIRECT_SCHEMA, conversationKey } from './direct.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -149,13 +150,16 @@ export const VIEW_SQL = {
 // Replies view: one conversation per game, every message in order (mail_replies is filled by
 // Mail_Sender/replies.py in the nightly reply check and the Refresh button's run). direction:
 // 'in' = the studio's message, 'out' = ours later in the thread; our_* is the outreach mail.
-export const REPLIES_SQL = `SELECT r.reply_id, r.appid, s.game_name, r.mailbox, r.from_name, r.from_addr,
+// A negative appid is a direct outreach mail (webapp/direct.js): its name comes from direct_outreach.
+export const REPLIES_SQL = `SELECT r.reply_id, r.appid, coalesce(s.game_name, d.studio), r.mailbox, r.from_name, r.from_addr,
   r.subject, r.received_at, r.status, r.body, r.our_subject, r.our_body, r.our_sent_at, r.updated_at,
-  coalesce(r.direction,'in')
+  coalesce(r.direction,'in'), d.campaign, d.contact, d.email
   FROM mail_replies r LEFT JOIN scrape_tracker s ON s.appid=r.appid
+  LEFT JOIN direct_outreach d ON r.appid < 0 AND d.id = -r.appid
   ORDER BY r.received_at DESC, r.reply_id`;
 const REPLY_FIELDS = ['reply_id', 'appid', 'game_name', 'mailbox', 'from_name', 'from_addr', 'subject',
-  'received_at', 'status', 'body', 'our_subject', 'our_body', 'our_sent_at', 'updated_at', 'direction'];
+  'received_at', 'status', 'body', 'our_subject', 'our_body', 'our_sent_at', 'updated_at', 'direction',
+  'campaign', 'contact', 'outreach_email'];
 
 export const MARK_READ_SQL = "UPDATE mail_replies SET status='read', mark_read_pending=1, " +
   "updated_at=CURRENT_TIMESTAMP WHERE reply_id=? AND status='unread' RETURNING reply_id";
@@ -187,6 +191,8 @@ export function conversations(rows, reviews = {}, today) {
     const last = msgs.at(-1);
     return {
       appid, game_name: pitch.game_name, mailbox: pitch.mailbox,
+      kind: appid < 0 ? 'direct' : 'game', campaign: pitch.campaign ?? null, contact: pitch.contact ?? null,
+      outreach_email: pitch.outreach_email ?? null,
       our_subject: pitch.our_subject, our_body: pitch.our_body, our_sent_at: pitch.our_sent_at,
       status: conversationStatus(msgs),
       unread: msgs.filter(m => m.direction !== 'out' && m.status === 'unread').length,
@@ -199,7 +205,7 @@ export function conversations(rows, reviews = {}, today) {
 }
 
 export async function repliesList(env, run = sql) {
-  const [, rows, reviews] = await run(env, [[REVIEW_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
+  const [, , rows, reviews] = await run(env, [[REVIEW_SCHEMA], [DIRECT_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
   const replies = rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
     [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
   return { conversations: conversations(replies, reviewMap(reviews)) };
@@ -378,8 +384,8 @@ async function act(env, body) {
       await dispatchWorkflow(env, "mark_read");   // sets the read flag in the mailbox
       break;
     }
-    case "mark_conversation_read": { // Replies view: every unread studio message of one game
-      const appid = oneId(body);
+    case "mark_conversation_read": { // Replies view: every unread studio message of one conversation
+      const appid = conversationKey(body.appid);   // a game, or a direct outreach mail (< 0)
       const [changed] = await sql(env, [[MARK_CONVERSATION_READ_SQL, appid]]);
       if (!changed.length) throw new Refused("Nothing unread in that conversation any more.");
       await dispatchWorkflow(env, "mark_read");

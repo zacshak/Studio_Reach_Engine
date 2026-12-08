@@ -859,10 +859,12 @@ def review():
 
 
 def _sync_replies(by_email, legacy, failed):
-    """Store every reply to a Replied game (text, status, our mail) for the Replies view."""
+    """Store every reply to a Replied game (text, status, our mail) for the Replies view, and to
+    every hand-sent direct outreach mail (pipeline.direct_threads, keyed by a negative id)."""
     import replies
     groups = {}
-    for appid, raw_email, message_id, started_at, sender in pipeline.replied_threads():
+    for appid, raw_email, message_id, started_at, sender in (
+            list(pipeline.replied_threads()) + list(pipeline.direct_threads())):
         groups.setdefault((sender or legacy or "").lower(), []).append(
             (appid, raw_email, message_id, started_at))
     stored = 0

@@ -121,6 +121,7 @@
   .pill.unread { background: #1e3a8a; color: #bfdbfe; }
   .pill.read { background: #262b36; color: #c9d1dc; }
   .pill.replied { background: #064e3b; color: #a7f3d0; }
+  .pill.direct { background: #4a2a06; color: #fde68a; }
   .pill.rv-none { background: transparent; color: #6b7280; border: 1px dashed #374151; }
   .pill.rv-new, .pill.rv-due { background: #3b2f0b; color: #fde68a; }
   .pill.rv-ok { background: transparent; color: #86efac; border: 1px solid #14532d; }
@@ -794,8 +795,8 @@ function renderReplies(view) {
         <div class="rhead"><h2>${escapeHtml(c.game_name || String(c.appid))}</h2>${unread
           ? `<button class="markread" ${writeBusy ? "disabled" : ""} onclick="markConversationRead(${c.appid})">✓ Mark as read</button>` : ""}</div>
         <div class="meta">${pill} · ${c.messages.length} message${c.messages.length === 1 ? "" : "s"} after your pitch ·
-          <a href="https://store.steampowered.com/app/${c.appid}/" target="_blank" rel="noopener">Steam page 🔗</a></div>
-        ${socialsHtml(c.appid)}
+          ${c.kind === "direct" ? directTag(c) : `<a href="https://store.steampowered.com/app/${c.appid}/" target="_blank" rel="noopener">Steam page 🔗</a>`}</div>
+        ${c.kind === "direct" ? "" : socialsHtml(c.appid)}
         ${reviewBox(c)}
         <details class="rmsg mine ours" ${oursOpen ? "open" : ""} ontoggle="oursOpen=this.open"><summary><h3>Your pitch</h3>
           <span class="hdr">From ${escapeHtml(c.mailbox)} · ${escapeHtml(fmtLong(c.our_sent_at))}</span></summary>
@@ -817,7 +818,8 @@ function renderReplies(view) {
     return `
     <button class="ritem ${status}" onclick="showReply(${x.appid})">
       <div class="top"><span class="pill ${status}">${STATUS_LABEL[status]}</span>${reviewPill(x)}
-        <span class="game">${escapeHtml(x.game_name || String(x.appid))}</span>
+        <span class="game">${escapeHtml(x.game_name || String(x.appid))}</span>${x.kind === "direct"
+          ? ` <span class="pill direct">✉️ ${escapeHtml(x.campaign || "Direct")}</span>` : ""}
         <span class="count">· ${x.messages.length} message${x.messages.length === 1 ? "" : "s"}</span>
         <span class="when">${escapeHtml(fmtShort(last.received_at))}</span></div>
       <div class="snip">${escapeHtml(lastWho)}: ${escapeHtml((last.body || "").replace(/\s+/g, " ").slice(0, 160))}</div>
@@ -825,6 +827,12 @@ function renderReplies(view) {
   paint(view, `${bar}${repliesError ? `<p>${escapeHtml(repliesError)}</p>` : ""}
     <p class="meta">${R.length} conversation${R.length === 1 ? "" : "s"} · ${unread} unread · ${toReview} to review</p>
     ${R.length ? `<div class="rlist">${items}</div>` : '<div class="empty">No replies yet.</div>'}`);
+}
+
+// A hand-sent direct outreach mail (not a Steam lead): campaign, who it went to, no Steam page.
+function directTag(c) {
+  const who = [c.contact, c.outreach_email].filter(Boolean).map(escapeHtml).join(" · ");
+  return `<span class="pill direct">✉️ Direct · ${escapeHtml(c.campaign || "outreach")}</span>${who ? ` · to ${who}` : ""}`;
 }
 
 function imageURL(folder, name, thumbnail = false) {
