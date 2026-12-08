@@ -83,7 +83,11 @@ class PipelineTest(unittest.TestCase):
                                              "<abc@mail.gmail.com>", "2026-12-08T11:45:05Z")
         self.assertEqual(again, key)
         self.assertEqual(pipeline.direct_threads(),
-                         [(key, "jobs@x.example", "<abc@mail.gmail.com>", "2026-12-08T11:45:05Z", "me@mail.example")])
+                         [(key, "jobs@x.example", "<abc@mail.gmail.com>", "2026-12-08 11:45:05", "me@mail.example")])
+        # stored in the reply scan's format, whatever ISO form came in (it parses '%Y-%m-%d %H:%M:%S')
+        pipeline.add_direct_outreach("Strategy 12", "Studio Y", "a@y.example", "me@mail.example",
+                                     "<y@mail.gmail.com>", "2026-12-08T17:15:05+05:30")
+        self.assertEqual(pipeline.direct_threads()[1][3], "2026-12-08 11:45:05")
         with self.assertRaises(ValueError):
             pipeline.add_direct_outreach("Strategy 12", "", "a@b.c", "m@b.c", "<x@y>", "2026-12-08T00:00:00Z")
 

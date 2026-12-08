@@ -1153,13 +1153,22 @@ def replied_threads():
             "AND a.message_id!='' ORDER BY s.appid").fetchall()
 
 
+def _utc_seconds(when):
+    """'YYYY-MM-DD HH:MM:SS' in UTC, the format mail_send_attempt.started_at uses and the reply
+    scan parses (mailer._imap_since). Accepts ISO 8601 with T / Z / an offset."""
+    parsed = datetime.fromisoformat(str(when).strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def direct_threads():
     """(-id, email, our Message-ID, sent time, sending mailbox) for every direct outreach mail,
     in the shape of replied_threads(). All are scanned (not only answered ones): a direct mail
     has no Replied state of its own, and replies.sync_account stores only threads with replies."""
     _ensure()
     with closing(_ro()) as conn:
-        return [(-int(i), email, mid, sent_at, mailbox) for i, email, mid, sent_at, mailbox in conn.execute(
+        return [(-int(i), email, mid, _utc_seconds(sent_at), mailbox) for i, email, mid, sent_at, mailbox in conn.execute(
             "SELECT id, email, message_id, sent_at, mailbox FROM direct_outreach ORDER BY id").fetchall()]
 
 
@@ -1171,6 +1180,7 @@ def add_direct_outreach(campaign, studio, email, mailbox, message_id, sent_at,
     mid = message_id.strip()
     if not (mid.startswith("<") and mid.endswith(">")):
         mid = f"<{mid.strip('<>')}>"
+    sent_at = _utc_seconds(sent_at)
     _ensure()
     with closing(_rw()) as conn:
         conn.execute("INSERT INTO direct_outreach (campaign, studio, contact, email, mailbox, subject, "
