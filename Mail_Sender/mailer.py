@@ -20,6 +20,7 @@ Run:
     python mailer.py --limit 5     # send at most 5 this run
     python mailer.py --review      # check Sent leads for replies, flip -> 'Replied'
 """
+import faulthandler
 import glob
 import imaplib
 import json
@@ -59,6 +60,12 @@ SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 587
 IMAP_HOST = "imap.gmail.com"
 MIN_GAP, MAX_GAP = 120, 240        # 2–4 min between sends, randomized
 SMTP_RETRY_DELAYS = (300, 900)     # explicit temporary rejections only, not a send-count cap
+# libsql (0.1.11, latest) has no network timeout and holds the GIL while it waits, so an
+# unanswered Turso request froze a send run for hours (2026-12-10, inside claim_mail).
+# No Python-level timeout can interrupt that. faulthandler's watchdog is a C thread that
+# needs no GIL: if one mail (gap + claim + SMTP + retries) runs past this, it logs every
+# thread's stack and exits, so the run ends and auto-send starts a fresh one.
+MAIL_WATCHDOG_SECONDS = MAX_GAP + sum(SMTP_RETRY_DELAYS) + 960
 
 
 # Google: app password. Microsoft 365: OAuth (XOAUTH2) via ms_oauth, token stored encrypted.
@@ -672,6 +679,8 @@ def main(dry_run=False, limit=None):
                 print("Runner time budget reached. Unprocessed mails stay Scheduled.")
                 break
             processed += 1
+            if not dry_run:
+                faulthandler.dump_traceback_later(MAIL_WATCHDOG_SECONDS, exit=True)
             try:
                 subject, body, path = _load_mail(appid)
             except media_store.MediaStoreError as exc:
@@ -734,6 +743,7 @@ def main(dry_run=False, limit=None):
         print(f"STOP: {error}. No further sends attempted.")
         traceback.print_exc()
     finally:
+        faulthandler.cancel_dump_traceback_later()
         _summary(stats, len(valid) - processed, error)
     return int(bool(error or stats["uncertain"] or stats["accepted_unrecorded"]))
 
