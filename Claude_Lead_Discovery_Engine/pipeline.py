@@ -1153,6 +1153,26 @@ def replied_threads():
             "AND a.message_id!='' ORDER BY s.appid").fetchall()
 
 
+def send_starts():
+    """{address (casefolded): [start time of every mail we sent to it]} over Sent and Replied
+    games and direct outreach mails. The reply scan uses it to attach a reply that carries no
+    thread headers to the most recent mail sent to that address, never to an older one."""
+    _ensure()
+    with closing(_ro()) as conn:
+        rows = conn.execute(
+            "SELECT s.emails, a.started_at FROM scrape_tracker s JOIN mail_send_attempt a "
+            "ON a.appid=s.appid WHERE s.Mail_status IN ('Sent','Replied') "
+            "AND a.started_at IS NOT NULL").fetchall()
+        rows += [(email, _utc_seconds(sent_at)) for email, sent_at in conn.execute(
+            "SELECT email, sent_at FROM direct_outreach").fetchall()]
+    out = {}
+    for raw, started in rows:
+        addr = normalize_email(raw).casefold()
+        if addr and started:
+            out.setdefault(addr, []).append(started)
+    return out
+
+
 def _utc_seconds(when):
     """'YYYY-MM-DD HH:MM:SS' in UTC, the format mail_send_attempt.started_at uses and the reply
     scan parses (mailer._imap_since). Accepts ISO 8601 with T / Z / an offset."""
@@ -1485,11 +1505,18 @@ def mark_sent(appid, *, token=None):
 def delete_lead(appid):
     """Permanently remove a rejected lead from BOTH tables — scrape_tracker and
     the canonical newly_added cache — so it won't reappear (a re-fetch would
-    otherwise re-insert newly_added and the trigger would re-create the row)."""
+    otherwise re-insert newly_added and the trigger would re-create the row).
+
+    A game that was mailed (or is being mailed) is never deleted: its row is what the reply scan
+    attaches a studio's answer to. Raises RuntimeError for one."""
     _ensure()
     with closing(_rw()) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            row = conn.execute("SELECT Mail_status FROM scrape_tracker WHERE appid=?",
+                               (int(appid),)).fetchone()
+            if row and row[0] in ("Sending", "Sent", "Replied"):
+                raise RuntimeError(f"cannot delete {appid}: its mail is {row[0]}")
             conn.execute("DELETE FROM pending_discovery WHERE appid=?", (int(appid),))
             conn.execute("DELETE FROM mail_send_attempt WHERE appid=?", (int(appid),))
             conn.execute("DELETE FROM scrape_tracker WHERE appid=?", (int(appid),))

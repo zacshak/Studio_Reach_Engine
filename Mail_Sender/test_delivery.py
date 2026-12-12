@@ -302,8 +302,9 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(mailer.pipeline.reply_evidence(), evidence)
         mailer.pipeline.set_mail_status(1, "Replied")
         self.assertEqual(mailer.pipeline.reply_evidence(), [])
-        mailer.pipeline.delete_lead(1)
-        self.assertEqual(self.sql("SELECT * FROM mail_send_attempt"), [])
+        with self.assertRaises(RuntimeError):      # a mailed game is never deleted: replies attach to it
+            mailer.pipeline.delete_lead(1)
+        self.assertEqual(len(self.sql("SELECT * FROM mail_send_attempt")), 1)
 
     def test_legacy_sent_without_message_id_has_no_reply_evidence(self):
         self.seed(1)
@@ -367,7 +368,10 @@ class DeliveryTest(unittest.TestCase):
         mailer.pipeline.init_tracker()
         self.assertEqual(self.sql("SELECT * FROM scrape_tracker"), before)
         self.assertEqual(mailer.pipeline.get_send_attempt(1), ("owner", "<mail@example.com>"))
-        mailer.pipeline.delete_lead(1)
+        with self.assertRaises(RuntimeError):      # not while its mail is being sent
+            mailer.pipeline.delete_lead(1)
+        mailer.pipeline.reset_sending(1, "Scheduled", token="owner")
+        mailer.pipeline.delete_lead(1)             # deleting the game drops its attempt too
         self.assertIsNone(mailer.pipeline.get_send_attempt(1))
 
     def test_bad_verification_cache_is_ignored_instead_of_authorizing_a_send(self):

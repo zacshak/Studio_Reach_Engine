@@ -41,16 +41,23 @@ export async function assertCleanupReady(env, sql) {
 export const CLEANUP_LEASE_SECONDS = 30 * 60;
 const OWNED = 'appid=? AND lease_token=? AND lease_until>CURRENT_TIMESTAMP';
 
+// Rows a rejection never deletes: a mail being sent right now, and every game that was mailed.
+// A mailed game's row is what the reply scan attaches a studio's answer to; without it a
+// reply can never appear on the dashboard. (A bounced mail leaves 'Sent' first, so the
+// address-is-dead flow can still delete its game.)
+export const PROTECTED_STATUSES = ['Sending', 'Sent', 'Replied'];
+const PROTECTED = PROTECTED_STATUSES.map(status => `'${status}'`).join(',');
+
 // The cleanup job and deletion commit together. Retrying a lost response is safe.
 export function deletionStatements(appids, index) {
   const payload = JSON.stringify(appids.map(appid => ({ appid, folder: index[String(appid)] || '' })));
   const requested = "SELECT CAST(json_extract(value,'$.appid') AS INTEGER) FROM json_each(?)";
-  const permitted = `${requested} EXCEPT SELECT appid FROM scrape_tracker WHERE Mail_status='Sending'`;
+  const permitted = `${requested} EXCEPT SELECT appid FROM scrape_tracker WHERE Mail_status IN (${PROTECTED})`;
   return [
     [`INSERT INTO media_cleanup_jobs(appid, folder)
       SELECT s.appid, json_extract(j.value,'$.folder') FROM json_each(?) j
       JOIN scrape_tracker s ON s.appid=CAST(json_extract(j.value,'$.appid') AS INTEGER)
-      WHERE s.Mail_status<>'Sending' ON CONFLICT(appid) DO NOTHING`, payload],
+      WHERE s.Mail_status NOT IN (${PROTECTED}) ON CONFLICT(appid) DO NOTHING`, payload],
     [`DELETE FROM mail_send_attempt WHERE appid IN (${permitted})`, payload],
     [`DELETE FROM newly_added WHERE appid IN (${permitted})`, payload],
     [`DELETE FROM scrape_tracker WHERE appid IN (${permitted})`, payload],
