@@ -30,6 +30,7 @@ import { saveSocials, readSocialRequestBody, SOCIAL_FIELDS } from './socials.js'
 import { REVIEW_SCHEMA, REVIEWS_SQL, reviewMap, reviewState, saveReviews } from './reviews.js';
 import { DIRECT_SCHEMA, conversationKey } from './direct.js';
 import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
+import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -392,6 +393,12 @@ async function act(env, body) {
     }
     case "review_conversation": case "review_conversations": // Replies: record that a thread was reviewed
       return saveReviews(env, body, sql);
+    case "check_accounts": // Home: sign in to every sending account (no send) and record the result
+      return { ok: true, accounts: await checkAccounts(env, sql) };
+    case "ms_auth_url": // Home: the browser sign-in link for a Microsoft mailbox
+      return { ok: true, url: await msAuthUrl(env, sql, body.email) };
+    case "ms_connect": // Home: store the token from the address the sign-in ended on
+      return msConnect(env, sql, body.email, body.address);
     case "trigger": { // fire a GHA workflow (send / draft / verify ...) on master
       if (body.workflow === 'send') await startSend(env, sql);
       else await dispatchWorkflow(env, body.workflow);
