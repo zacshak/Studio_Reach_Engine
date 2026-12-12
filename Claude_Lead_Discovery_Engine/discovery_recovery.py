@@ -109,5 +109,7 @@ def ack_published(conn, appids):
     A local .complete file or sync exit code zero is not publication evidence.
     Repeating this after an ambiguous commit is safe.
     """
-    for appid in appids:
-        conn.execute("DELETE FROM pending_discovery WHERE appid=?", (int(appid),))
+    ids = [int(appid) for appid in appids]
+    for start in range(0, len(ids), BULK_ROWS):       # in bulk: one round trip, not one per game
+        conn.execute("DELETE FROM pending_discovery WHERE appid IN (SELECT value FROM json_each(?))",
+                     (json.dumps(ids[start:start + BULK_ROWS]),))

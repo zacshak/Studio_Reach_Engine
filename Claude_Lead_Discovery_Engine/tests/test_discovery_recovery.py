@@ -353,6 +353,44 @@ class DailyRecoveryTest(unittest.TestCase):
              patch.object(run_daily.os.path, "exists", return_value=False):
             self.assertEqual(run_daily.main(), 1)
 
+    def test_sync_gets_a_deadline_inside_the_workflow_limit(self):
+        import time
+        before = time.time()
+        with patch.object(run_daily, "run", side_effect=[11, 0]), \
+             patch.object(run_daily, "sync_media", return_value=0) as sync, \
+             patch.object(run_daily.os.path, "exists", return_value=False):
+            run_daily.main()
+        args = sync.call_args.args
+        self.assertEqual((args[0], args[2]), ("--report", "--deadline"))
+        self.assertAlmostEqual(float(args[3]) - before, run_daily.BUDGET_MINUTES * 60, delta=5)
+        self.assertLess(run_daily.BUDGET_MINUTES, 350)             # the workflow is cancelled at 350
+
+    def test_running_out_of_time_is_a_warning_when_the_uploads_that_ran_all_succeeded(self):
+        import tempfile
+        self.pending.return_value = 300
+        for report, expected in (({"uploaded": 900, "failed": 0, "deferred": [], "out_of_time": 300}, 0),
+                                 ({"uploaded": 900, "failed": 2, "deferred": [], "out_of_time": 300}, 1),
+                                 ({"uploaded": 900, "failed": 0, "deferred": [], "out_of_time": 0}, 1)):
+            with self.subTest(report=report), tempfile.TemporaryDirectory() as root:
+                path = os.path.join(root, "r.json")
+                with open(path, "w") as f:
+                    json.dump(report, f)
+                with patch("builtins.print"):
+                    self.assertEqual(run_daily.report_out_of_time(path), expected == 0)
+                    self.assertFalse(run_daily.report_out_of_time(os.path.join(root, "missing.json")))
+
+    def test_acknowledging_many_published_games_is_one_statement(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        recovery.init_db(conn)
+        conn.executemany("INSERT INTO pending_discovery VALUES (?,?,?)", [(a, f"G{a}", "2026-10-16") for a in range(2, 252)])
+        sent = []
+        conn.set_trace_callback(lambda q: sent.append(q) if q.lstrip().upper().startswith("DELETE") else None)
+        recovery.ack_published(conn, [str(a) for a in range(2, 202)] + ["2", "999"])    # repeats and unknown ids are harmless
+        conn.commit()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(recovery.pending_appids(conn), list(range(202, 252)))
+
     def test_classified_media_deferral_is_warning_but_finder_failure_is_not(self):
         self.pending.return_value = 1
         for finder, expected in [(11, 0), (2, 2)]:

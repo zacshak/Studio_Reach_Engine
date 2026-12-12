@@ -14,6 +14,8 @@ import json
 import argparse
 import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -29,6 +31,12 @@ import discovery_recovery  # noqa: E402
 BASES = [os.path.join(ROOT, "Leads_Reviewer", "Studios_To_Review", "Approval_Pending_Games"),
          os.path.join(ROOT, "Leads_Reviewer", "Studios_To_Review", "No_Mail_Games")]
 ACTIVE_MAIL = {"Pending", "Triaged", "Verifying", "Accepted", "Drafted", "Scheduled", "Sending"}
+# One game is about 30 small R2 uploads (each image, its preview and thumbnail, the manifest):
+# 17 seconds one after another. Eight games at a time keeps a night's work inside the run.
+UPLOAD_WORKERS = 8
+# Publish (index entry + acknowledgement) after this many uploads, not once at the very end:
+# a run that is cut short keeps everything it already uploaded instead of redoing it all.
+PUBLISH_EVERY = 40
 
 
 def _card(data, appid):
@@ -83,15 +91,18 @@ def _queue_cleanup(candidates):
                     'cleanup_blocks_newly_added_insert', 'cleanup_blocks_reactivation'}
         if not required <= guards:
             raise RuntimeError('Run webapp/migrate-cleanup.mjs before queuing media cleanup')
+        # One statement for all candidates (a statement each held the database's single
+        # write lock for as long as the loop ran).
         queued = 0
-        for appid, folder in candidates:
-            row = conn.execute(
-                "INSERT INTO media_cleanup_jobs(appid,folder) SELECT ?,? "
-                "WHERE NOT EXISTS (SELECT 1 FROM scrape_tracker WHERE appid=? "
+        rows = [[appid, folder] for appid, folder in candidates]
+        for start in range(0, len(rows), 300):
+            queued += len(conn.execute(
+                "INSERT INTO media_cleanup_jobs(appid,folder) "
+                "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?) "
+                "WHERE NOT EXISTS (SELECT 1 FROM scrape_tracker WHERE appid=json_extract(value,'$[0]') "
                 "AND Mail_status IN ('Pending','Triaged','Verifying','Accepted','Drafted','Scheduled','Sending')) "
                 "ON CONFLICT(appid) DO NOTHING RETURNING appid",
-                (appid, folder, appid)).fetchone()
-            queued += row is not None
+                (json.dumps(rows[start:start + 300]),)).fetchall())
         conn.commit()
     return queued
 
@@ -144,16 +155,34 @@ def main(argv):
         return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("--report")
+    parser.add_argument("--deadline", type=float,
+                        help="epoch seconds: start no upload after this; what is left stays queued")
     parser.add_argument("appids", nargs="*", type=int)
     args = parser.parse_args(argv)
     only = set(args.appids) or None
-    done = failed = 0
+    done = failed = late = 0
     deferred = []
-    uploaded = {}
-    for appid, folder in _lead_folders(only):
+    batch, index, acked = {}, {}, False
+
+    def publish():
+        """Make a batch of finished uploads visible and acknowledge them: index first, then
+        the queue, so a game is never acknowledged before the dashboard can show it."""
+        nonlocal batch, index, acked
+        ready, batch = batch, {}
+        index = media_store.update_index(lambda current: {**current, **ready}, client=client)
+        if ready:
+            with closing(pipeline._rw()) as conn:
+                if not acked:
+                    discovery_recovery.init_db(conn)
+                    acked = True
+                discovery_recovery.ack_published(conn, ready.keys())
+                conn.commit()
+
+    def sync_one(appid, folder):
+        """Upload one staged game. Returns (outcome, detail); never raises."""
         jpath = os.path.join(folder, f"{appid}.json")
         if not os.path.exists(jpath):
-            continue
+            return "absent", None
         try:
             unavailable = os.path.join(folder, ".media-unavailable.json")
             if os.path.isfile(unavailable) and not os.path.isfile(os.path.join(folder, ".complete")):
@@ -161,33 +190,50 @@ def main(argv):
                     evidence = json.load(f)
                 if evidence.get("appid") != appid or evidence.get("http_status") not in (404, 410):
                     raise ValueError("invalid unavailable-media evidence")
-                deferred.append(appid)
-                print(f"::warning::Deferred {appid}: Steam image HTTP {evidence['http_status']}; retained for retry.")
-                continue
+                return "deferred", evidence["http_status"]
+            if args.deadline and time.time() >= args.deadline:
+                return "late", None
             with open(jpath, encoding="utf-8") as f:
                 data = json.load(f)
             media_store.upload_dir(folder, appid, _card(data, appid), client=client)
-            uploaded[str(appid)] = os.path.basename(folder)
-            done += 1
-            print(f"  synced {appid}  {data.get('gameName', '')[:48]}")
+            return "synced", data.get("gameName", "")
         except Exception as e:               # one bad lead shouldn't stop the mirror
-            failed += 1
-            print(f"  FAILED {appid}: {e!r}")
+            return "failed", repr(e)
+
+    with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
+        jobs = {pool.submit(sync_one, appid, folder): (appid, folder)
+                for appid, folder in _lead_folders(only)}
+        for job in as_completed(jobs):       # results are handled here, on the main thread
+            appid, folder = jobs[job]
+            outcome, detail = job.result()
+            if outcome == "synced":
+                batch[str(appid)] = os.path.basename(folder)
+                done += 1
+                print(f"  synced {appid}  {detail[:48]}", flush=True)
+                if len(batch) >= PUBLISH_EVERY:
+                    publish()
+            elif outcome == "deferred":
+                deferred.append(appid)
+                print(f"::warning::Deferred {appid}: Steam image HTTP {detail}; retained for retry.", flush=True)
+            elif outcome == "failed":
+                failed += 1
+                print(f"  FAILED {appid}: {detail}", flush=True)
+            elif outcome == "late":
+                late += 1
     # Merge only successful uploads; a failed folder must never enter the remote index.
-    index = media_store.update_index(lambda current: {**current, **uploaded}, client=client)
-    if uploaded:
-        with closing(pipeline._rw()) as conn:
-            discovery_recovery.init_db(conn)
-            discovery_recovery.ack_published(conn, uploaded.keys())
-            conn.commit()
+    publish()
+    if late:
+        print(f"::warning::Out of time: {late} game(s) not uploaded in this run. They stay queued "
+              "and the next discovery run finishes them.", flush=True)
     cleanup_r2(client, apply=True)
     print(f"\ndone: {done} lead(s) -> R2 bucket '{media_store.BUCKET}'; "
           f"index {len(index)}"
           + (f", {failed} failed" if failed else "")
-          + (f", {len(deferred)} deferred (unavailable Steam media)" if deferred else ""))
+          + (f", {len(deferred)} deferred (unavailable Steam media)" if deferred else "")
+          + (f", {late} left for the next run (out of time)" if late else ""))
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:
-            json.dump({"uploaded": done, "failed": failed, "deferred": deferred}, f)
+            json.dump({"uploaded": done, "failed": failed, "deferred": deferred, "out_of_time": late}, f)
     return 1 if failed else 0
 
 
