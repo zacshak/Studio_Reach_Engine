@@ -1,5 +1,7 @@
 name: Connect Microsoft mailbox
 
+# The dashboard does this itself now (Home > Sending accounts > Connect, webapp/accounts.js);
+# this workflow stays as the manual route.
 # One-time browser sign-in for a Microsoft 365 sending account:
 #   1. open the link from `python Mail_Sender/ms_oauth.py --auth-url MAILBOX` (or leave
 #      signed_in_address empty: this run prints the link) and sign in AS THAT MAILBOX;

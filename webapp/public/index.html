@@ -664,13 +664,52 @@ function sendersPanel() {
     const status = r.daily_cap === 0 ? "paused (cap 0)"
       : (r.status || (r.provider === "microsoft" ? "Microsoft not connected yet" : "not used yet"));
     const warn = r.daily_cap > 0 && !canSend(r);
+    const connect = r.provider === "microsoft" && !r.status?.startsWith("ok")
+      ? ` <button ${accountsBusy ? 'disabled' : ''} onclick="connectMicrosoft('${escapeHtml(r.email)}')">Connect</button>` : '';
     return `<tr><td>${escapeHtml(r.email)}</td><td>${escapeHtml(r.provider)}</td>
       <td class="num">${r.sent_24h} / ${r.daily_cap}${full ? ' <span class="badge">full</span>' : ''}</td>
-      <td>${warn ? `<span class="badge warn">${escapeHtml(status)}</span>` : escapeHtml(status)}</td></tr>`;
+      <td>${warn ? `<span class="badge warn">${escapeHtml(status)}</span>` : escapeHtml(status)}${connect}</td></tr>`;
   }).join("");
   return `<h2 class="senders-title">Sending accounts</h2><table class="senders"><thead><tr><th>Account</th><th>Provider</th>
     <th class="num">Sent (24h) / cap per day</th><th>Status</th></tr></thead><tbody>${body}</tbody>
-    <tfoot><tr><td colspan="2">Total (accounts that can send)</td><td class="num">${sent} / ${total}</td><td></td></tr></tfoot></table>`;
+    <tfoot><tr><td colspan="2">Total (accounts that can send)</td><td class="num">${sent} / ${total}</td>
+    <td><button ${accountsBusy ? 'disabled' : ''} onclick="checkAccounts()">${accountsBusy ? 'Checking sign-in…' : 'Check sign-in for all accounts'}</button></td></tr></tfoot></table>`;
+}
+// Account actions run in the worker and answer in one request. They are not queued or retried:
+// a sign-in code works once, and a check is simply run again.
+let accountsBusy = false;
+async function accountAction(action, extra = {}) {
+  const r = await fetch("/api/act", { method: "POST", signal: AbortSignal.timeout(60000),
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...extra }) });
+  const result = await r.json().catch(() => ({}));
+  if (!r.ok || result.ok === false) throw new Error(result.error || `Server response ${r.status}`);
+  return result;
+}
+async function checkAccounts() {
+  if (accountsBusy) return;
+  accountsBusy = true; render();
+  try {
+    const { accounts } = await accountAction("check_accounts");
+    const bad = accounts.filter(a => !a.status.startsWith("ok"));
+    toast(bad.length ? `${accounts.length - bad.length} of ${accounts.length} accounts signed in. See the Status column.`
+      : `All ${accounts.length} accounts signed in.`, bad.length ? 'error' : 'info');
+  } catch (e) { toast(`Account check: ${e.message}`); }
+  accountsBusy = false;
+  await load();
+}
+async function connectMicrosoft(email) {
+  if (accountsBusy) return;
+  try {
+    const { url } = await accountAction("ms_auth_url", { email });
+    window.open(url, "_blank", "noopener");
+    const address = prompt(`A sign-in page opened in a new tab. Sign in as ${email}.\n\nThe tab ends on a blank page. Copy its whole address bar and paste it here:`);
+    if (!address) return;
+    accountsBusy = true; render();
+    await accountAction("ms_connect", { email, address });
+    toast(`${email} connected. Checking sign-in…`, 'info');
+    accountsBusy = false;
+    await checkAccounts();
+  } catch (e) { accountsBusy = false; toast(`Connect ${email}: ${e.message}`); render(); }
 }
 function openTab(t) { tab = t; shot = 0; armed = null; showAll = false; render(); }
 

@@ -80,6 +80,8 @@ export async function fernetEncrypt(secret, text, { now = Date.now(), iv = crypt
 }
 
 // A fresh Microsoft access token; the renewed refresh token is stored like ms_oauth.py does.
+export { enc, b64, MS_CLIENT_ID, MS_TENANT_ID, MS_SCOPES, SAVE_TOKEN_SQL, openSocket };
+
 export async function msAccessToken(env, sql, email, fetcher = fetch) {
   const [rows] = await sql(env, [[TOKEN_SQL, email.toLowerCase()]]);
   if (!rows.length || !rows[0][0]) throw new Error(`${email} is not connected (run the Microsoft connect workflow)`);
@@ -163,25 +165,27 @@ const quote = (value) => {
   return `"${text.replace(/[\\"]/g, '\\$&')}"`;
 };
 
-// A minimal IMAP4rev1 client over a duplex byte stream ({ readable, writable, close }).
-export class Imap {
-  constructor(socket, { deadline = Date.now() + SESSION_MS } = {}) {
+// Line and byte reads over a duplex byte stream ({ readable, writable, close }), with one
+// deadline for the whole session so a silent server ends in an error, never a hang.
+export class Lines {
+  constructor(socket, { deadline = Date.now() + SESSION_MS, name = 'IMAP' } = {}) {
     this.socket = socket;
     this.reader = socket.readable.getReader();
     this.writer = socket.writable.getWriter();
     this.buffer = new Uint8Array(0);
     this.deadline = deadline;
+    this.name = name;
     this.count = 0;
   }
 
   async more() {
     const left = this.deadline - Date.now();
-    if (left <= 0) throw new Error('IMAP timed out');
+    if (left <= 0) throw new Error(`${this.name} timed out`);
     let timer;
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('IMAP timed out')), left); });
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${this.name} timed out`)), left); });
     try {
       const { value, done } = await Promise.race([this.reader.read(), timeout]);
-      if (done) throw new Error('IMAP connection closed');
+      if (done) throw new Error(`${this.name} connection closed`);
       this.buffer = concat(this.buffer, value);
     } finally { clearTimeout(timer); }
   }
@@ -205,6 +209,15 @@ export class Imap {
     return out;
   }
 
+  write(text) { return this.writer.write(enc.encode(text)); }
+
+  release() {
+    try { this.reader.releaseLock(); this.writer.releaseLock(); } catch { /* a read may be pending */ }
+  }
+}
+
+// A minimal IMAP4rev1 client.
+export class Imap extends Lines {
   // One response line with its literals read in: { text, literals }.
   async item() {
     let text = await this.line();
@@ -215,8 +228,6 @@ export class Imap {
     }
     return { text, literals };
   }
-
-  write(text) { return this.writer.write(enc.encode(text)); }
 
   // Sends a command; `answer` (optional) is sent once when the server asks to continue.
   async command(text, answer) {
@@ -251,7 +262,7 @@ export class Imap {
 
   async close() {
     try { await Promise.race([this.command('LOGOUT'), new Promise(done => setTimeout(done, 2000))]); } catch { /* closing anyway */ }
-    try { this.reader.releaseLock(); this.writer.releaseLock(); } catch { /* a read may be pending */ }
+    this.release();
     try { await this.socket.close?.(); } catch { /* already closed */ }
   }
 }
@@ -307,9 +318,10 @@ export async function markSeen(imap, items) {
   return { done, missing: pending.map(item => item.reply_id) };
 }
 
-async function openSocket(hostname) {
+async function openSocket(hostname, port = 993) {
   const { connect } = await import('cloudflare:sockets');
-  return connect({ hostname, port: 993 }, { secureTransport: 'on', allowHalfOpen: false });
+  // 993 is TLS from the first byte; 587 (SMTP) starts in the clear and upgrades with STARTTLS.
+  return connect({ hostname, port }, { secureTransport: port === 993 ? 'on' : 'starttls', allowHalfOpen: false });
 }
 
 export function passwords(env) {
