@@ -32,7 +32,7 @@ import { DIRECT_SCHEMA, conversationKey } from './direct.js';
 import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
-import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
+import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, replyCheckStatus, startReplyCheck, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
 // null/undefined must go as SQL NULL: String(null) would store the text 'null'.
@@ -402,6 +402,7 @@ async function act(env, body) {
       return msConnect(env, sql, body.email, body.address);
     case "trigger": { // fire a GHA workflow (send / draft / verify ...) on master
       if (body.workflow === 'send') await startSend(env, sql);
+      else if (body.workflow === 'replies') await startReplyCheck(env);   // never two at once
       else await dispatchWorkflow(env, body.workflow);
       break;
     }
@@ -499,6 +500,7 @@ export default {
           response = json(await workflowRuns(env, await req.json()));
         if (path === "/api/state") response = json(await state(env));
         if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env));
+        if (path === "/api/replies/check" && req.method === "GET") response = json(await replyCheckStatus(env));
         if (path === "/api/act" && req.method === "POST") {
           const result = await act(env, await req.json());
           response = json(result);

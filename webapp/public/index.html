@@ -151,6 +151,18 @@
   details.ours[open] > summary { margin-bottom: .5rem; }
   .devcount { display: inline-block; background: #1e293b; color: #cbd5e1; border-radius: 999px;
     padding: 0 .45rem; font-size: .78rem; margin-left: .25rem; white-space: nowrap; }
+  button[data-unavailable] { opacity: .5; cursor: not-allowed; }
+  .check { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: -.2rem 0 .8rem; padding: .45rem .7rem;
+    border: 1px solid #263042; border-radius: .5rem; color: #9aa4b2; font-size: .85rem; }
+  .check .dot { width: .55rem; height: .55rem; border-radius: 50%; background: #64748b; flex: none; }
+  .check.running { color: #fde68a; border-color: #5b4a12; background: #1f1a08; }
+  .check.running .dot { background: #facc15; animation: checkpulse 1.2s ease-in-out infinite; }
+  .check.idle .dot { background: #34d399; }
+  .check.bad { color: #fecaca; border-color: #5b1d1d; }
+  .check.bad .dot { background: #f87171; }
+  .check .stale { color: #9aa4b2; }
+  @keyframes checkpulse { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .check.running .dot { animation: none; } }
   table.senders { width: 100%; border-collapse: collapse; margin: .4rem 0 1rem; font-size: .9rem; }
   table.senders th, table.senders td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid #263042;
     overflow-wrap: anywhere; }
@@ -446,6 +458,7 @@ async function load({ background = false } = {}) {
   Q = queues();
   render();
   if (tab === "replies" && R !== null) loadReplies();   // keep statuses fresh on auto-refresh
+  if (tab === "replies") loadReplyCheck();              // and whether a reply check is running
 }
 
 // ---- manifests: fetch on view, prefetch the next card ----
@@ -716,7 +729,54 @@ function openTab(t) { tab = t; shot = 0; armed = null; showAll = false; render()
 // ---- Replies view: one conversation per game -> the whole thread in order -> back ----
 let R = null;                 // /api/replies conversations, latest activity first (null until loaded)
 let openReply = null;         // appid of the open conversation, or null for the list
-let repliesError = "", repliesLoading = false, repliesRefreshAt = 0;
+let repliesError = "", repliesLoading = false;
+// The reply check (the job that reads the mailboxes): { running, started_at, finished_at,
+// conclusion, url } from /api/replies/check, or null until first loaded.
+let replyCheck = null, replyCheckError = "", replyCheckLoading = false;
+let replyCheckStartedAt = 0;   // when Refresh was pressed here: GitHub lists the new run a few seconds later
+const REPLY_CHECK_START_MS = 90000;
+function replyCheckRunning(now = Date.now()) {
+  return Boolean(replyCheck?.running) || (replyCheckStartedAt > 0 && now - replyCheckStartedAt < REPLY_CHECK_START_MS);
+}
+async function loadReplyCheck() {
+  if (replyCheckLoading) return;
+  replyCheckLoading = true;
+  const was = replyCheckRunning();
+  try {
+    const r = await fetch("/api/replies/check", { signal: AbortSignal.timeout(25000), cache: "no-store" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || r.status);
+    replyCheck = body; replyCheckError = "";
+    if (body.running || (body.started_at && parseTime(body.started_at) >= replyCheckStartedAt - 5000)) replyCheckStartedAt = 0;
+  } catch (e) { replyCheckError = `Reply check status unavailable: ${e.message}`; }
+  finally { replyCheckLoading = false; }
+  if (was && !replyCheckRunning()) {            // the check just finished: show what it found
+    toast(replyCheck?.conclusion === "success" ? "Reply check finished. The list is up to date."
+      : "Reply check ended with a problem. Some mailboxes may not have been read.", replyCheck?.conclusion === "success" ? "info" : "error");
+    loadReplies();
+  }
+  renderedHTML = null; render();
+}
+function minutesAgo(value, now = Date.now()) {
+  const t = parseTime(value);
+  if (!Number.isFinite(t)) return "";
+  const m = Math.max(0, Math.round((now - t) / 60000));
+  return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+// One line under the Replies toolbar: is a check running, or when did the last one end.
+function replyCheckLine() {
+  if (replyCheckRunning()) {
+    const since = replyCheck?.running && replyCheck.started_at ? ` · started ${fmtShort(replyCheck.started_at)} (${minutesAgo(replyCheck.started_at)})` : " · starting";
+    return `<div class="check running" role="status"><span class="dot"></span>Reply check running${escapeHtml(since)}. It usually takes 25 to 45 minutes; the list updates when it finishes.</div>`;
+  }
+  if (!replyCheck) return `<div class="check" role="status">${escapeHtml(replyCheckError || "Checking whether a reply check is running…")}</div>`;
+  if (!replyCheck.finished_at) return `<div class="check" role="status">No reply check has run yet.</div>`;
+  const ok = replyCheck.conclusion === "success";
+  const how = ok ? "finished" : replyCheck.conclusion === "cancelled" ? "was cancelled" : "failed";
+  const link = replyCheck.url ? ` <a href="${escapeHtml(replyCheck.url)}" target="_blank" rel="noopener">details 🔗</a>` : "";
+  return `<div class="check ${ok ? "idle" : "bad"}" role="status"><span class="dot"></span>No reply check running. Last one ${how} ${escapeHtml(fmtShort(replyCheck.finished_at))} (${escapeHtml(minutesAgo(replyCheck.finished_at))}).${ok ? "" : link}${
+    replyCheckError ? ` <span class="stale">${escapeHtml(replyCheckError)}</span>` : ""}</div>`;
+}
 let oursOpen = false;          // "Your pitch" expanded in the open conversation
 async function loadReplies() {
   if (repliesLoading) return;
@@ -801,12 +861,13 @@ async function markConversationRead(appid) {
   renderedHTML = null; render();
 }
 async function refreshReplies() {
+  if (replyCheckRunning()) return;
   if (await api("trigger", { workflow: "replies" })) {
-    repliesRefreshAt = Date.now();
-    toast("Checking all mailboxes for replies. This takes a minute or two; the list updates by itself.", "info");
-    for (const wait of [90000, 150000, 240000]) setTimeout(loadReplies, wait);
-  }
-  render();
+    replyCheckStartedAt = Date.now();
+    toast("Reply check started. It reads every mailbox, which takes 25 to 45 minutes; the list updates when it finishes.", "info");
+    setTimeout(loadReplyCheck, 15000);
+  } else loadReplyCheck();          // refused: most likely one is already running
+  renderedHTML = null; render();
 }
 function messageHtml(c, m) {
   const mine = m.direction === "out";
@@ -818,6 +879,7 @@ function messageHtml(c, m) {
       <div class="text">${escapeHtml(m.body || "(no text)")}</div></div>`;
 }
 function renderReplies(view) {
+  if (replyCheck === null && !replyCheckLoading && !replyCheckError) loadReplyCheck();
   if (R === null) {
     if (!repliesLoading && !repliesError) loadReplies();
     paint(view, `<div class="empty">${escapeHtml(repliesError || "Loading replies…")}</div>`);
@@ -848,9 +910,10 @@ function renderReplies(view) {
   openReply = null;
   const unread = R.filter((x) => convStatus(x) === "unread").length;
   const toReview = R.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
-  const refreshing = repliesRefreshAt && Date.now() - repliesRefreshAt < 240000;
-  const bar = `<div class="bulk top">${sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${refreshing || writeBusy ? "disabled" : ""} onclick="refreshReplies()">${
-    refreshing ? "🔄 Checking mailboxes…" : "🔄 Refresh replies"}</button></div>`;
+  const checking = replyCheckRunning();
+  const bar = `<div class="bulk top">${sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${checking || writeBusy ? "disabled" : ""} ${
+    checking ? 'data-unavailable title="A reply check is already running"' : ""} onclick="refreshReplies()">${
+    checking ? "⏳ Reply check running…" : "🔄 Refresh replies"}</button></div>${replyCheckLine()}`;
   const items = sortedReplies().map((x) => {
     const status = convStatus(x), last = x.messages.at(-1) || {};
     const lastWho = last.direction === "out" ? "You" : (last.from_name || last.from_addr || "");
