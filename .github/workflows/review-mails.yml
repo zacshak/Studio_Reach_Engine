@@ -3,7 +3,7 @@ name: Review replies
 # Daily: check every 'Sent' lead's address against the Gmail inbox (IMAP, read-only) and
 # flip the ones who replied to 'Replied'. Cheap and safe — only the DB status changes, no
 # mail is sent. Also fireable on demand.
-# Started once a day at 18:30 UTC (00:00 IST) by the dashboard worker (webapp/replycheck.js),
+# Started once a day at 00:30 UTC (06:00 IST) by the dashboard worker (webapp/daily.js),
 # not by a GitHub schedule: GitHub ran its schedule 9 to 15 hours late or skipped it.
 on:
   workflow_dispatch: {}

@@ -624,20 +624,18 @@ test('arrow keys in the sort picker do not move between cards', async () => {
   assert.equal(vm.runInContext('idx.pending', ctx), 1);
 });
 
-test('Replies show each thread\'s review state, sort to-review first, and save a review from the open thread', async () => {
+test('Replies show each thread\'s review state and sort to-review first; the open thread shows the review read-only', async () => {
   const convs = conversationsCopy();
   convs[0].review = { reviewed_at: '2026-11-20T10:00:00Z', reviewed_through: '2026-11-20T09:00:00Z', decision: 'replied', follow_up_after: null, note: 'sent portfolio' };
   convs[0].review_state = 'new_activity';
   convs[1].review = null; convs[1].review_state = 'unreviewed';
   convs[2].review = { reviewed_at: '2026-12-05T08:00:00Z', reviewed_through: '2026-11-12T10:00:00Z', decision: 'skipped', follow_up_after: null, note: 'unpaid' };
   convs[2].review_state = 'reviewed';
-  const posted = [], fields = { '#rv-decision': { value: 'follow_up' }, '#rv-after': { value: '2027-01-05' }, '#rv-note': { value: ' nudge in Jan ' } };
-  const { run, elements, ctx } = fixture(async (url, options) => {
+  const posted = [];
+  const { run, elements } = fixture(async (url, options) => {
     if (url === '/api/act') { posted.push(JSON.parse(options.body)); return response({ ok: true }); }
     return response(url === '/api/state' ? emptyState : url === '/api/replies' ? { conversations: convs } : {});
   });
-  const plain = ctx.document.querySelector;
-  ctx.document.querySelector = key => fields[key] || plain(key);
   await run('load()');
   run("openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
@@ -652,8 +650,10 @@ test('Replies show each thread\'s review state, sort to-review first, and save a
   run('showReply(9)');
   page = elements.get('#view').innerHTML;
   assert.match(page, /Review: <span class="pill rv-ok">✓ Reviewed · Skipped<\/span> on [^·]+ · unpaid/);
-  assert.match(page, /<option value="skipped" selected>Skipped<\/option>/);
-  await run('saveReview(9)');
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(posted.at(-1), { action: 'review_conversation', appid: 9, decision: 'follow_up', note: 'nudge in Jan', follow_up_after: '2027-01-05' });
+  // no form: reviews are recorded by the AI, the page only shows them
+  assert.doesNotMatch(page, /<select id="rv-|rv-after|rv-note|Save review|saveReview/);
+  assert.equal(run('typeof saveReview'), 'undefined');
+  run('showReply(8)');
+  assert.match(elements.get('#view').innerHTML, /Review: <span class="pill rv-none">Not reviewed<\/span><\/div><\/div>/);
+  assert.deepEqual(posted, []);
 });
