@@ -393,14 +393,13 @@ test('mark conversation read only changes unread studio messages of that game', 
   assert.match(VIEW_SQL.repliesUnread, /count\(DISTINCT appid\)/);
 });
 
-test('mark conversation read refuses when nothing is unread and dispatches the mailbox job otherwise', async () => {
+test('mark conversation read refuses when nothing is unread; otherwise it answers without calling GitHub', async () => {
   const original = globalThis.fetch;
   try {
     for (const [rows, expected] of [[[], 409], [[['<r@x>']], 200]]) {
       const calls = [];
       globalThis.fetch = async (url, options) => {
         calls.push(String(url));
-        if (String(url).includes('github')) return new Response(null, { status: 204 });
         return Response.json({ results: [{ type: 'ok', response: { result: {
           rows: rows.map(r => r.map(v => ({ type: 'text', value: v }))) } } }, { type: 'ok' }] });
       };
@@ -408,7 +407,7 @@ test('mark conversation read refuses when nothing is unread and dispatches the m
         body: JSON.stringify({ action: 'mark_conversation_read', appid: 7 }) }),
         { TURSO_URL: 'libsql://example', TURSO_TOKEN: 'test', GH_PAT: 'x', GH_REPO: 'o/r' });
       assert.equal(r.status, expected);
-      assert.equal(calls.some(u => u.includes('github')), expected === 200);
+      assert.equal(calls.some(u => u.includes('github')), false);
       if (expected === 200) assert.deepEqual((await r.json()).marked, ['<r@x>']);
     }
   } finally { globalThis.fetch = original; }
