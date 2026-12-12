@@ -6,11 +6,16 @@
 // folder, find by sender, match the Message-ID header, STORE +FLAGS (\Seen). It only ever
 // sets the read flag: nothing is sent, moved or deleted.
 //
+// The Workspace inboxes that mail_backends.json puts on the Gmail API are flagged through
+// that API instead (service account acting as the mailbox), as gmail_api.py does.
+//
 // Credentials (worker secrets, same values as the GitHub secrets of the same name):
-//   SENDER_ACCOUNTS  {"email": "app password"}        Google mailboxes
+//   SENDER_ACCOUNTS  {"email": "app password"}        Google mailboxes on IMAP
 //   MS_TOKEN_KEY     key of the stored refresh tokens  Microsoft mailboxes (XOAUTH2)
-// A mailbox the worker has no credential for (the Workspace inboxes on the Gmail API) is
-// left to the "Mark replies read" workflow, started only when a click needs it.
+//   GOOGLE_SA_KEY    the service account key JSON      Workspace inboxes on the Gmail API
+// A mailbox whose credential is not set is left to the "Mark replies read" workflow, started
+// only when a click needs it.
+import backends from '../Mail_Sender/mail_backends.json' with { type: 'json' };
 
 export const HOSTS = { google: 'imap.gmail.com', microsoft: 'outlook.office365.com' };
 export const SESSION_MS = 25000;        // one mailbox: connect, sign in and mark, or give up
@@ -91,6 +96,64 @@ export async function msAccessToken(env, sql, email, fetcher = fetch) {
   if (data.refresh_token)
     await sql(env, [[SAVE_TOKEN_SQL, email.toLowerCase(), await fernetEncrypt(env.MS_TOKEN_KEY, data.refresh_token)]]);
   return data.access_token;
+}
+
+// ---- Gmail API (Workspace inboxes) ----
+export const GMAIL_API = 'gmail_api', APP_PASSWORD = 'app_password';
+const GMAIL_SCOPE = 'https://mail.google.com/';
+
+// Same rule as gmail_api.backend_for: the mailbox's own setting, else the domain default.
+export function backendFor(email, config = backends) {
+  const box = String(email || '').trim().toLowerCase();
+  const own = Object.entries(config.mailboxes || {}).find(([name]) => name.trim().toLowerCase() === box)?.[1]?.backend;
+  const domains = (config.gmail_api_domains || []).map(d => d.trim().toLowerCase());
+  return own || (domains.includes(box.split('@').pop()) ? GMAIL_API : APP_PASSWORD);
+}
+
+// An access token for the service account acting as `mailbox` (domain-wide delegation).
+export async function googleAccessToken(keyJson, mailbox, fetcher = fetch, now = Date.now()) {
+  let key;
+  try { key = JSON.parse(keyJson); } catch { throw new Error('GOOGLE_SA_KEY is not valid JSON'); }
+  if (!key.client_email || !key.private_key) throw new Error('GOOGLE_SA_KEY has no client_email or private_key');
+  const der = Uint8Array.from(atob(key.private_key.replace(/-----[^-]+-----|\s/g, '')), c => c.charCodeAt(0));
+  const signer = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const part = (value) => b64url(enc.encode(JSON.stringify(value))).replace(/=+$/, '');
+  const at = Math.floor(now / 1000);
+  const unsigned = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({ iss: key.client_email, sub: mailbox, scope: GMAIL_SCOPE,
+    aud: 'https://oauth2.googleapis.com/token', iat: at, exp: at + 600 })}`;
+  const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signer, enc.encode(unsigned)));
+  const r = await fetcher('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: `${unsigned}.${b64url(signature).replace(/=+$/, '')}` }),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!data.access_token)
+    throw new Error(`Google refused to act as ${mailbox}: ${data.error || r.status}: ${String(data.error_description || '').slice(0, 160)}`);
+  return data.access_token;
+}
+
+// Removes UNREAD from each reply, found by its Message-ID (spam included, trash not).
+export async function markSeenGmail(token, items, fetcher = fetch) {
+  const api = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
+  const call = async (url, options = {}) => {
+    const r = await fetcher(url, { ...options, signal: AbortSignal.timeout(20000),
+      headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
+    if (!r.ok) throw new Error(`Gmail API ${r.status}: ${(await r.text()).slice(0, 160)}`);
+    return r.json();
+  };
+  const done = [], missing = [];
+  for (const { reply_id } of items) {
+    const id = String(reply_id).trim().replace(/^<|>$/g, '');
+    const query = new URLSearchParams({ q: `rfc822msgid:${id} -in:trash`, includeSpamTrash: 'true', maxResults: '1' });
+    const hit = (await call(`${api}?${query}`)).messages?.[0];
+    if (!hit) { missing.push(reply_id); continue; }
+    await call(`${api}/${encodeURIComponent(hit.id)}/modify`, { method: 'POST', body: JSON.stringify({ removeLabelIds: ['UNREAD'] }) });
+    done.push(reply_id);
+  }
+  return { done, missing };
 }
 
 // ---- IMAP ----
@@ -262,6 +325,8 @@ export function passwords(env) {
 
 // One mailbox: sign in, flag, sign out. Throws when the mailbox cannot be reached or refuses.
 async function markMailbox(env, sql, mailbox, provider, password, items, { connect, fetcher }) {
+  if (provider === GMAIL_API)
+    return markSeenGmail(await googleAccessToken(env.GOOGLE_SA_KEY, mailbox, fetcher), items, fetcher);
   const microsoft = provider === 'microsoft';
   const token = microsoft ? await msAccessToken(env, sql, mailbox, fetcher) : null;
   const deadline = Date.now() + SESSION_MS;
@@ -290,8 +355,9 @@ export async function markPending(env, sql, { connect = openSocket, fetcher = fe
     groups.get(box).push({ reply_id, from_addr: from_addr || '' });
   }
   for (const [mailbox, items] of groups) {
-    const kind = provider[mailbox] || 'google';
-    const able = HOSTS[kind] && (kind === 'microsoft' ? !!env.MS_TOKEN_KEY : !!secrets[mailbox]);
+    const kind = backendFor(mailbox) === GMAIL_API ? GMAIL_API : (provider[mailbox] || 'google');
+    const able = kind === GMAIL_API ? !!env.GOOGLE_SA_KEY
+      : HOSTS[kind] && (kind === 'microsoft' ? !!env.MS_TOKEN_KEY : !!secrets[mailbox]);
     if (!able) { result.other += items.length; continue; }
     try {
       const { done, missing } = await markMailbox(env, sql, mailbox, kind, secrets[mailbox], items, { connect, fetcher });

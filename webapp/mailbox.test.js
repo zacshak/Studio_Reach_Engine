@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   Imap, markSeen, markPending, replyFolders, fernetDecrypt, fernetEncrypt, passwords,
-  PENDING_SQL, PROVIDERS_SQL, CLEAR_SQL,
+  PENDING_SQL, PROVIDERS_SQL, CLEAR_SQL, backendFor, googleAccessToken, markSeenGmail,
 } from './mailbox.js';
 import worker, { markMailboxes } from './worker.js';
 
@@ -173,8 +173,8 @@ test('markPending: Google by app password, Microsoft by XOAUTH2, queue cleared f
   ms.state.wantUser = 'me@xrevise.test';
   const { sql, writes } = fakeSql({
     pending: [['<g1@game.test>', 'Me@Gmail.test', 'dev@game.test'], ['<gone@game.test>', 'me@gmail.test', 'dev@game.test'],
-      ['<m1@studio.test>', 'me@xrevise.test', 'pub@studio.test'], ['<w1@x.test>', 'box@workspace.test', 'a@b.test']],
-    providers: [['me@gmail.test', 'google'], ['me@xrevise.test', 'microsoft'], ['box@workspace.test', 'google']],
+      ['<m1@studio.test>', 'me@xrevise.test', 'pub@studio.test'], ['<w1@x.test>', 'box@nokey.test', 'a@b.test']],
+    providers: [['me@gmail.test', 'google'], ['me@xrevise.test', 'microsoft'], ['box@nokey.test', 'google']],
     token: await fernetEncrypt(key, 'refresh-1'),
   });
   const hosts = [];
@@ -225,6 +225,73 @@ test('markPending: a refused Microsoft token answers the server challenge and fa
   assert.deepEqual(writes.filter(w => w[0] === CLEAR_SQL), []);
 });
 
+async function serviceAccount() {
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const der = Buffer.from(await crypto.subtle.exportKey('pkcs8', pair.privateKey)).toString('base64');
+  const pem = `-----BEGIN PRIVATE KEY-----\n${der.match(/.{1,64}/g).join('\n')}\n-----END PRIVATE KEY-----\n`;
+  return { json: JSON.stringify({ client_email: 'sa@project.test', private_key: pem }), publicKey: pair.publicKey };
+}
+
+test('backend per mailbox follows mail_backends.json: own setting, else the domain default', () => {
+  const config = { gmail_api_domains: ['Work.test'], mailboxes: { 'a@work.test': {}, 'b@work.test': { backend: 'app_password' } } };
+  assert.equal(backendFor('A@work.test', config), 'gmail_api');
+  assert.equal(backendFor('new@work.test', config), 'gmail_api');
+  assert.equal(backendFor('b@work.test', config), 'app_password');
+  assert.equal(backendFor('me@gmail.com', config), 'app_password');
+  assert.equal(backendFor('meshak@thaswinmeshak.com'), 'gmail_api');     // the real config
+  assert.equal(backendFor('meshakzac@gmail.com'), 'app_password');
+});
+
+test('Gmail API: signs a JWT as the mailbox, finds the reply by Message-ID and removes UNREAD only', async () => {
+  const account = await serviceAccount();
+  const calls = [];
+  const fetcher = async (url, options = {}) => {
+    const u = new URL(url);
+    if (u.host === 'oauth2.googleapis.com') {
+      const [head, claims, signature] = options.body.get('assertion').split('.');
+      const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', account.publicKey,
+        Buffer.from(signature, 'base64url'), new TextEncoder().encode(`${head}.${claims}`));
+      const body = JSON.parse(Buffer.from(claims, 'base64url'));
+      assert.ok(ok, 'signature verifies with the public key');
+      assert.deepEqual([body.iss, body.sub, body.scope, body.aud], ['sa@project.test', 'box@work.test', 'https://mail.google.com/', 'https://oauth2.googleapis.com/token']);
+      assert.ok(body.exp - body.iat <= 3600);
+      return Response.json({ access_token: 'ya29.test' });
+    }
+    assert.equal(options.headers.Authorization, 'Bearer ya29.test');
+    calls.push([options.method || 'GET', u.pathname, u.searchParams.get('q'), u.searchParams.get('includeSpamTrash'), options.body]);
+    if (u.pathname.endsWith('/messages')) return Response.json(u.searchParams.get('q').includes('here@x.test') ? { messages: [{ id: 'm1', threadId: 't1' }] } : {});
+    return Response.json({ id: 'm1' });
+  };
+  const token = await googleAccessToken(account.json, 'box@work.test', fetcher);
+  const out = await markSeenGmail(token, [{ reply_id: '<here@x.test>' }, { reply_id: '<gone@x.test>' }], fetcher);
+  assert.deepEqual(out, { done: ['<here@x.test>'], missing: ['<gone@x.test>'] });
+  assert.deepEqual(calls[0], ['GET', '/gmail/v1/users/me/messages', 'rfc822msgid:here@x.test -in:trash', 'true', undefined]);
+  assert.deepEqual(calls[1], ['POST', '/gmail/v1/users/me/messages/m1/modify', null, null, '{"removeLabelIds":["UNREAD"]}']);
+  assert.equal(calls.filter(c => c[0] === 'POST').length, 1);
+});
+
+test('Gmail API: a refusal names the problem and never the key', async () => {
+  const account = await serviceAccount();
+  await assert.rejects(googleAccessToken(account.json, 'box@work.test', async () => Response.json({ error: 'unauthorized_client' }, { status: 401 })),
+    (error) => /refused to act as box@work\.test: unauthorized_client/.test(error.message) && !error.message.includes('PRIVATE KEY'));
+  await assert.rejects(googleAccessToken('not json', 'box@work.test'), /not valid JSON/);
+});
+
+test('markPending: a Workspace inbox goes through the Gmail API when the key is set, to the workflow when not', async () => {
+  const account = await serviceAccount();
+  const pending = [['<w1@x.test>', 'meshak@thaswinmeshak.com', 'a@b.test']];
+  const fetcher = async (url) => (new URL(url).host === 'oauth2.googleapis.com' ? Response.json({ access_token: 't' })
+    : Response.json(url.includes('/modify') ? {} : { messages: [{ id: 'm9' }] }));
+  const withKey = fakeSql({ pending });
+  assert.deepEqual(await markPending({ GOOGLE_SA_KEY: account.json }, withKey.sql, { fetcher, log: quiet, connect: async () => assert.fail('no IMAP for this inbox') }),
+    { marked: 1, missing: 0, failed: 0, other: 0 });
+  assert.deepEqual(withKey.writes, [[CLEAR_SQL, '<w1@x.test>']]);
+  const noKey = fakeSql({ pending });
+  assert.deepEqual(await markPending({ SENDER_ACCOUNTS: '{"meshak@thaswinmeshak.com":"pw"}' }, noKey.sql, { log: quiet, connect: async () => assert.fail('must not use IMAP') }),
+    { marked: 0, missing: 0, failed: 0, other: 1 });
+});
+
 test('markPending: nothing queued means no sign-in at all', async () => {
   const { sql } = fakeSql();
   const result = await markPending({ SENDER_ACCOUNTS: '{"a@b.test":"pw"}' }, sql, { connect: async () => assert.fail('must not connect') });
@@ -234,7 +301,7 @@ test('markPending: nothing queued means no sign-in at all', async () => {
 test('a click starts the GitHub job only for mailboxes the worker cannot sign in to', async () => {
   const original = globalThis.fetch;
   try {
-    for (const [mailbox, expected] of [['me@gmail.test', 0], ['box@workspace.test', 1]]) {
+    for (const [mailbox, expected] of [['me@gmail.test', 0], ['box@nokey.test', 1]]) {
       const github = [];
       const server = fakeServer({ boxes: { INBOX: [mail('dev@game.test', '<g1@game.test>')] } });
       globalThis.fetch = async (url, options) => {

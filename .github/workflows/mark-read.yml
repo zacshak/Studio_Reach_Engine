@@ -2,7 +2,7 @@ name: Mark replies read
 
 # Sets the read flag in the mailbox for replies marked read on the dashboard (IMAP STORE \Seen
 # or the Gmail API). The dashboard worker now does this itself (webapp/mailbox.js) and starts
-# this job only for a mailbox it has no credential for (the Workspace inboxes on the Gmail API).
+# this job only for a mailbox whose credential is not set as a worker secret.
 # Only touches replies the dashboard queued (mail_replies.mark_read_pending). Sends nothing.
 on:
   workflow_dispatch: {}
