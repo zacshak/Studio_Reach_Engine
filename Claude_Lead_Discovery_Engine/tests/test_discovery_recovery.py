@@ -283,6 +283,74 @@ class RecoveryTest(unittest.TestCase):
             recovery.finish_invalid(conn, 2)
         self.assertEqual(self.pending(), [2])
 
+    GONE = '{"2":{"success":false}}'
+
+    def test_game_steam_denies_waits_one_day_then_is_removed(self):
+        self.queue()
+        with self.connect() as conn:
+            recovery.init_db(conn)
+            self.assertEqual(recovery.source_gone(conn, 2, self.GONE, "2026-10-16"), "waiting")
+            self.assertEqual(recovery.source_gone(conn, 2, self.GONE, "2026-10-16"), "waiting")  # same day again
+            self.assertEqual(recovery.gone_appids(conn), {2})
+            self.assertEqual(recovery.pending_appids(conn), [2])
+            self.assertEqual(recovery.source_gone(conn, 2, self.GONE, "2026-10-17"), "retire")
+            recovery.retire_gone(conn, 2)
+            self.assertEqual(recovery.pending_appids(conn), [])
+            self.assertEqual(recovery.gone_appids(conn), set())
+
+    def test_failed_request_or_real_answer_never_counts_as_gone(self):
+        self.queue()
+        with self.connect() as conn:
+            recovery.init_db(conn)
+            for raw in (None, "bad json", "[]", '{"2":null}', '{"3":{"success":false}}', self.payload()[2]):
+                self.assertIsNone(recovery.source_gone(conn, 2, raw, "2026-10-16"))
+            self.assertEqual(recovery.gone_appids(conn), set())
+            # A real answer between two denials starts the count again.
+            recovery.source_gone(conn, 2, self.GONE, "2026-10-16")
+            recovery.source_gone(conn, 2, self.payload()[2], "2026-10-17")
+            self.assertEqual(recovery.source_gone(conn, 2, self.GONE, "2026-10-18"), "waiting")
+            # A request that got no answer proves nothing and keeps the earlier record.
+            recovery.source_gone(conn, 2, None, "2026-10-19")
+            self.assertEqual(recovery.source_gone(conn, 2, self.GONE, "2026-10-20"), "retire")
+
+    def test_discovery_removes_a_delisted_game_and_its_lead_on_the_second_day(self):
+        self.queue()
+        self.discover(lambda *args: self.payload())          # day 0: fetched, lead row exists
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM scrape_tracker WHERE appid=2").fetchone()[0], 1)
+            conn.execute("INSERT OR IGNORE INTO pending_discovery VALUES (2,'New','2026-10-15')")
+        days = iter(["2026-10-16", "2026-10-17"])
+        class Clock:
+            @staticmethod
+            def now(tz=None):
+                return SimpleNamespace(date=lambda: SimpleNamespace(isoformat=lambda: day[0]),
+                                       strftime=lambda fmt: "stamp")
+        day = [None]
+        for expected_pending, expected_rows in (([2], 1), ([], 0)):
+            day[0] = next(days)
+            with patch.object(lead_discovery, "datetime", Clock):
+                _, _, exporter = self.discover(lambda *args: (False, None, self.GONE))
+            exporter.submit.assert_not_called()
+            self.assertEqual(self.pending(), expected_pending)
+            with self.connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM scrape_tracker WHERE appid=2").fetchone()[0], expected_rows)
+
+    def test_game_steam_denies_is_a_warning_not_a_failed_run(self):
+        self.queue()
+        with self.connect() as conn:
+            recovery.init_db(conn)
+            conn.execute("INSERT INTO pending_discovery VALUES (3,'Images gone','2026-10-15')")
+            recovery.source_gone(conn, 2, self.GONE, "2026-10-16")
+        path = os.path.join(self.temp.name, 'sync.json')
+        summary = os.path.join(self.temp.name, 'summary.md')
+        with open(path, 'w') as f:
+            json.dump({'uploaded': 9, 'deferred': [3], 'failed': 0}, f)
+        with patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': summary}):
+            self.assertTrue(run_daily.report_partial(path))
+        with open(summary) as f:
+            self.assertIn('1 deferred because Steam images are unavailable; 1 that Steam says no longer exist', f.read())
+
     def test_report_pending_reads_durable_jobs(self):
         self.queue()
         self.assertEqual(run_daily.report_pending(), 1)

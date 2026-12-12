@@ -74,20 +74,25 @@ def report_out_of_time(path):
 
 
 def report_partial(path):
-    """Only known missing Steam images can downgrade unfinished work to a warning."""
+    """Only games Steam itself cannot serve downgrade unfinished work to a warning: ones
+    whose images are missing, and ones Steam says do not exist (removed on a later day)."""
     from contextlib import closing
     import pipeline
+    import discovery_recovery as recovery
     if not os.path.isfile(path):
         return False
     with open(path, encoding="utf-8") as f:
         report = json.load(f)
     with closing(pipeline.connect()) as conn:
         pending = {int(row[0]) for row in conn.execute("SELECT appid FROM pending_discovery")}
+        gone = recovery.gone_appids(conn)
     deferred = set(report["deferred"])
-    if report["failed"] or not pending or not pending <= deferred:
+    if report["failed"] or not pending or not pending <= deferred | gone:
         return False
+    images = pending - gone
     message = (f"Partial completion: {report['uploaded']} game(s) uploaded; "
-               f"{len(pending)} deferred because Steam images are unavailable. "
+               f"{len(images)} deferred because Steam images are unavailable"
+               + (f"; {len(gone)} that Steam says no longer exist" if gone else "") + ". "
                f"Pending appids: {', '.join(map(str, sorted(pending)))}. "
                "Not published to review; retained for the next discovery run.")
     print(f"::warning::{message}")
