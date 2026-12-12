@@ -1,11 +1,11 @@
 name: Nightly discovery
 
-# Runs the discovery pipeline in the cloud each morning so fresh, reviewable leads are
+# Runs the discovery pipeline in the cloud each night so fresh, reviewable leads are
 # waiting in Turso + R2 without your PC being on. Triage reads `scrape_tracker` directly.
+# Started once a day at 19:30 UTC (01:00 IST) by the dashboard worker (webapp/daily.js),
+# not by a GitHub schedule: GitHub ran its schedule 5 to 13 hours late or skipped it.
 on:
-  schedule:
-    - cron: "30 22 * * *"    # 22:30 UTC = 04:00 IST daily (GitHub cron is UTC)
-  workflow_dispatch: {}        # manual "Run workflow" button — use this to test first
+  workflow_dispatch: {}        # the worker's daily start, or the manual "Run workflow" button
 
 concurrency:
   group: discover              # never overlap two discovery runs
