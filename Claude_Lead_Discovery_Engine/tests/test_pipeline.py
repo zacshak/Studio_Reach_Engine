@@ -91,6 +91,31 @@ class PipelineTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pipeline.add_direct_outreach("Strategy 12", "", "a@b.c", "m@b.c", "<x@y>", "2026-12-08T00:00:00Z")
 
+    def test_send_starts_lists_every_mail_sent_to_an_address(self):
+        with self._raw() as c:
+            for appid, status, emails in ((1, "Sent", "Help@Studio.example"), (2, "Replied", "help@studio.example, x@y.example"),
+                                          (3, "Scheduled", "help@studio.example"), (4, "Sent", "not an address")):
+                c.execute("INSERT INTO scrape_tracker (appid, game_name, Mail_status, emails) VALUES (?,?,?,?)",
+                          (appid, f"G{appid}", status, emails))
+                c.execute("INSERT INTO mail_send_attempt (appid, token, message_id, started_at) VALUES (?,?,?,?)",
+                          (appid, "t", f"<m{appid}@x>", f"2026-12-0{appid} 10:00:00"))
+        pipeline.add_direct_outreach("Strategy 12", "Studio", "HELP@studio.example", "me@mail.example",
+                                     "<d@mail.gmail.com>", "2026-12-08T11:45:05Z")
+        self.assertEqual({k: sorted(v) for k, v in pipeline.send_starts().items()},
+                         {"help@studio.example": ["2026-12-01 10:00:00", "2026-12-02 10:00:00", "2026-12-08 11:45:05"]})
+
+    def test_delete_lead_refuses_a_game_that_was_mailed(self):
+        with self._raw() as c:
+            for appid, status in ((1, "Pending"), (2, "Sent"), (3, "Replied"), (4, "Sending")):
+                c.execute("INSERT INTO scrape_tracker (appid, game_name, Mail_status) VALUES (?,?,?)", (appid, f"G{appid}", status))
+        pipeline.delete_lead(1)
+        for appid in (2, 3, 4):
+            with self.assertRaises(RuntimeError):
+                pipeline.delete_lead(appid)
+        pipeline.delete_lead(99)                       # an unknown appid is still a no-op
+        with self._raw() as c:
+            self.assertEqual([r[0] for r in c.execute("SELECT appid FROM scrape_tracker ORDER BY appid")], [2, 3, 4])
+
     def test_release_date_trigger_and_seed_preserve_steam_text(self):
         for i, date in enumerate(("Nov 2, 2026", "To be announced", "Q1 2027", "", None)):
             for trigger in (True, False):

@@ -782,12 +782,48 @@ def _sender_address(message):
     return addresses[0].strip().casefold()
 
 
-def _matches_reply(raw_headers, addr, message_id, started_at, own=()):
+# Subject prefixes mail clients put on a reply (English, German, Nordic, Dutch, Polish,
+# Portuguese, Spanish, Turkish, Chinese, Japanese).
+_REPLY_SUBJECT = re.compile(r"^\s*(re|aw|sv|vs|antw|odp|res|rv|ynt|回复|回覆|答复|答覆|返信)\s*[:：]", re.I)
+_BULK_PRECEDENCE = {"bulk", "junk", "list", "auto_reply"}
+
+
+def _unthreaded_reply(message, sender, addr, received, started_at, other_sends):
+    """A reply whose mail client left out In-Reply-To and References (some webmail and help-desk
+    systems do, e.g. Kakao/Hanmail), so nothing names our Message-ID. It counts only when every
+    one of these holds, so it cannot be confused with unrelated mail:
+      - it comes from exactly the address we wrote to;
+      - its subject is a reply ("Re:", "RE:", "AW:", ...);
+      - it is not an automatic message (Auto-Submitted, bulk/list Precedence);
+      - this send is the most recent mail we sent to that address before it arrived, so a
+        studio we wrote to about two games gets the reply on the later one only."""
+    if not addr or sender != addr.strip().casefold():
+        return False
+    if not _REPLY_SUBJECT.match(str(message.get("Subject") or "")):
+        return False
+    if str(message.get("Auto-Submitted") or "no").strip().lower() != "no":
+        return False
+    if str(message.get("Precedence") or "").strip().lower() in _BULK_PRECEDENCE:
+        return False
+    for other in other_sends:
+        try:
+            sent = datetime.fromisoformat(str(other)[:19]).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if datetime.fromisoformat(started_at).replace(tzinfo=timezone.utc) < sent <= received:
+            return False
+    return True
+
+
+def _matches_reply(raw_headers, addr, message_id, started_at, own=(), other_sends=None):
     """A reply to our outreach mail: it names our Message-ID in In-Reply-To/References (our IDs
     are unique, so that proves the thread), is dated after this send attempt, and is not from
     our own mailbox or a delivery system. The sender may be any address: studios often answer
-    from a personal or different address than the one we wrote to (`addr` is kept for callers
-    and logs; it is no longer required to match)."""
+    from a personal or different address than the one we wrote to.
+
+    other_sends (the start times of every mail we sent to `addr`) switches on one more case: a
+    reply with no In-Reply-To/References at all, see _unthreaded_reply. Without it only the
+    Message-ID rule applies."""
     try:
         message = BytesParser(policy=policy.default).parsebytes(raw_headers)
         sender = _sender_address(message)
@@ -807,9 +843,19 @@ def _matches_reply(raw_headers, addr, message_id, started_at, own=()):
             return False
         references = " ".join(str(value) for name in ("In-Reply-To", "References")
                               for value in message.get_all(name, []))
-        return message_id in re.findall(r"<[^<>\s]+>", references)
+        named = re.findall(r"<[^<>\s]+>", references)
+        if message_id in named:
+            return True
+        if named or other_sends is None:     # it answers some other message, or the case is off
+            return False
+        return _unthreaded_reply(message, sender, addr, received, started_at, other_sends)
     except (ValueError, TypeError, AttributeError, IndexError, OverflowError):
         return False
+
+
+def _sends_to(starts, addr):
+    """Start times of every mail we sent to this address (for _unthreaded_reply)."""
+    return starts.get((addr or "").strip().casefold(), ())
 
 
 def review():
@@ -834,9 +880,10 @@ def review():
             failed.append((account.email, "bounce scan"))
     by_email = {m.email.lower(): m for m in mailboxes}
     sent = pipeline.reply_evidence()
+    starts = pipeline.send_starts()
     if not sent:
         print("no Sent leads with retained reply evidence to review.")
-        _sync_replies(by_email, legacy, failed)
+        _sync_replies(by_email, legacy, failed, starts)
         return _review_summary(failed)
     if len(mailboxes) == 1:
         groups = {mailboxes[0].email.lower(): sent}
@@ -854,21 +901,21 @@ def review():
             continue
         try:
             try:
-                replied += _review_mailbox(account, rows)
+                replied += _review_mailbox(account, rows, starts)
             except Exception as exc:
                 if not account.failover(exc):
                     raise
-                replied += _review_mailbox(account, rows)
+                replied += _review_mailbox(account, rows, starts)
         except Exception as exc:  # one unreachable inbox must not stop the others
             print(f"WARN: reply scan failed for {account.email} [{account.backend}] "
                   f"({len(rows)} lead(s) not checked): {exc}")
             failed.append((account.email, "reply scan"))
     print(f"reviewed {len(sent)} sent lead(s): {replied} replied -> marked 'Replied'.")
-    _sync_replies(by_email, legacy, failed)
+    _sync_replies(by_email, legacy, failed, starts)
     return _review_summary(failed)
 
 
-def _sync_replies(by_email, legacy, failed):
+def _sync_replies(by_email, legacy, failed, starts=None):
     """Store every reply to a Replied game (text, status, our mail) for the Replies view, and to
     every hand-sent direct outreach mail (pipeline.direct_threads, keyed by a negative id)."""
     import replies
@@ -885,7 +932,9 @@ def _sync_replies(by_email, legacy, failed):
             continue
         try:
             own = (account.email,)
-            matches = lambda raw, addr, ref, started, own=own: _matches_reply(raw, addr, ref, started, own=own)
+            matches = lambda raw, addr, ref, started, own=own: _matches_reply(
+                raw, addr, ref, started, own=own,
+                other_sends=None if starts is None else _sends_to(starts, addr))
             stored += replies.sync_account(account, rows, matches=matches, since=_imap_since,
                                            recipient=_recipient, connect=_imap_connect)
         except Exception as exc:  # one unreachable inbox must not stop the others
@@ -922,7 +971,7 @@ def _imap_connect(host):
             time.sleep(IMAP_RETRY_SECONDS[min(attempt, len(IMAP_RETRY_SECONDS) - 1)])
 
 
-def _review_gmail(account, sent):
+def _review_gmail(account, sent, starts=None):
     """Gmail API: find the sent mail by Message-ID, then check every message in its thread
     with the same header rules as the IMAP scan (read-only)."""
     replied = 0
@@ -933,7 +982,8 @@ def _review_gmail(account, sent):
         ours = gmail_api.find_message_id(account.email, message_id)
         if not ours:
             continue
-        if any(_matches_reply(headers, addr, message_id, started_at, own=(account.email,))
+        others = None if starts is None else _sends_to(starts, addr)
+        if any(_matches_reply(headers, addr, message_id, started_at, own=(account.email,), other_sends=others)
                for headers in gmail_api.thread_headers(account.email, ours["threadId"])):
             pipeline.set_mail_status(appid, "Replied")
             replied += 1
@@ -941,9 +991,9 @@ def _review_gmail(account, sent):
     return replied
 
 
-def _review_mailbox(account, sent):
+def _review_mailbox(account, sent, starts=None):
     if account.gmail:
-        return _review_gmail(account, sent)
+        return _review_gmail(account, sent, starts)
     import replies
     imap = _imap_connect(account.imap or IMAP_HOST)
     replied = 0
@@ -956,16 +1006,19 @@ def _review_mailbox(account, sent):
             return 0
         # Read the headers of everything since the oldest send, in INBOX and Spam/Junk, once.
         # (Searching by sender misses replies from another address; Outlook ignores HEADER
-        # searches.) _matches_reply then requires our Message-ID in In-Reply-To/References,
-        # a later date, and a sender that is not this mailbox or a delivery system.
+        # searches.) _matches_reply then requires our Message-ID in In-Reply-To/References
+        # (or, for a reply with no thread headers at all, the address we wrote to and a reply
+        # subject), a later date, and a sender that is not this mailbox or a delivery system.
         folders = replies.reply_folders(imap)
         if imap.select(folders[0], readonly=True)[0] != "OK":
             raise RuntimeError(f"cannot open {folders[0]} of {account.email}")
         index = replies.header_index(imap, folders, replies.earliest([r[3] for r in rows], _imap_since))
         own = (account.email,)
         for appid, addr, message_id, started_at in rows:
+            others = None if starts is None else _sends_to(starts, addr)
             hit = next((entry for entry in index
-                        if _matches_reply(entry[2], addr, message_id, started_at, own=own)), None)
+                        if _matches_reply(entry[2], addr, message_id, started_at, own=own,
+                                          other_sends=others)), None)
             if hit:
                 pipeline.set_mail_status(appid, "Replied")
                 replied += 1

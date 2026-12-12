@@ -31,6 +31,7 @@ import { REVIEW_SCHEMA, REVIEWS_SQL, reviewMap, reviewState, saveReviews } from 
 import { DIRECT_SCHEMA, conversationKey } from './direct.js';
 import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
+import { dailyReplyCheck } from './replycheck.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -448,6 +449,12 @@ export default {
       if (result !== 'not this minute') console.log(JSON.stringify({ event: 'auto_send', result }));
     }).catch(error => {
       console.error(JSON.stringify({ event: 'auto_send_failed', message: error.message }));
+    }));
+    // the daily reply check, on the worker's clock (GitHub's own schedule ran hours late)
+    ctx.waitUntil(dailyReplyCheck(env, { now: event?.scheduledTime ?? Date.now() }).then(result => {
+      if (result !== 'not this minute' && result !== 'already ran today') console.log(JSON.stringify({ event: 'reply_check', result }));
+    }).catch(error => {
+      console.error(JSON.stringify({ event: 'reply_check_failed', message: error.message }));
     }));
     // retry "Mark as read" requests a click could not finish (mailbox unreachable at the time)
     if (new Date(event?.scheduledTime ?? Date.now()).getUTCMinutes() % RETRY_EVERY_MIN === 5)

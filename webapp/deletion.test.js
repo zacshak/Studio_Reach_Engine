@@ -80,6 +80,18 @@ test('mixed rejection reports committed deletion separately from protected Sendi
   db.close();
 });
 
+test('a game that was mailed is never deleted: Sent and Replied are protected like Sending', async () => {
+  const { db, sql } = fixture();
+  db.exec("INSERT INTO scrape_tracker VALUES(1,'Pending'),(2,'Sent'),(3,'Replied'),(4,'Scheduled'); INSERT INTO newly_added VALUES(1),(2),(3),(4);");
+  const result = await rejectRows({}, [1,2,3,4], sql, async () => ({1:'G1',2:'G2',3:'G3',4:'G4'}));
+  assert.deepEqual(result.deleted, [1,4]);
+  assert.deepEqual(result.blocked.sort(), [2,3]);
+  assert.deepEqual(db.prepare('SELECT appid FROM scrape_tracker ORDER BY appid').all().map(r=>r.appid), [2,3]);
+  assert.deepEqual(db.prepare('SELECT appid FROM newly_added ORDER BY appid').all().map(r=>r.appid), [2,3]);
+  assert.deepEqual(db.prepare('SELECT appid FROM media_cleanup_jobs ORDER BY appid').all().map(r=>r.appid), [1,4]);   // their images stay too
+  db.close();
+});
+
 test('inactive cleanup blocks reactivation until completion without deleting the history row', async () => {
   const {db, sql} = fixture();
   for (const query of CLEANUP_GUARDS) db.exec(query);

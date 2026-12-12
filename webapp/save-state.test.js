@@ -87,7 +87,7 @@ test('partial rejection clears saved intent and reports blocked IDs without offe
   assert.equal(storage.sre_pending_writes, '[]');
   assert.equal(elements['#banner'].hidden, false);
   assert.equal(elements['#retryWrites'].hidden, true);
-  assert.match(elements['#bannerText'].textContent, /currently Sending: 2/);
+  assert.match(elements['#bannerText'].textContent, /being sent or was already sent: 2/);
   await vm.runInContext('retryFailed()', ctx);
   assert.equal(requests, 1);
 });

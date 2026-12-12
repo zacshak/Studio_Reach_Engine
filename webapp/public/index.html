@@ -257,7 +257,7 @@ async function api(action, extra = {}) {
     if (!r.ok || result.ok === false) throw new Error(result.error || `Server response ${r.status}`);
     failed.splice(failed.indexOf(entry), 1);
     persistWrites();
-    if (result.blocked?.length) actionNotice += `Not deleted because currently Sending: ${result.blocked.join(', ')}. Review their current state before trying again. `;
+    if (result.blocked?.length) actionNotice += `Not deleted because the mail is being sent or was already sent: ${result.blocked.join(', ')}. Review their current state before trying again. `;
     return result;
   } catch (e) {
     console.error(action, extra, e);

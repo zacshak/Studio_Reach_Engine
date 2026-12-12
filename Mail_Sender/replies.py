@@ -8,7 +8,9 @@ mail it answers:
   replied        a mail to the studio's address in Sent after that reply
 Matching uses the same rule as reply detection (mailer._matches_reply): our Message-ID (or a
 later message of the same conversation) in In-Reply-To/References, dated after the send, from
-any address other than our own mailbox or a delivery system; INBOX and Spam/Junk are read.
+any address other than our own mailbox or a delivery system; a reply without any thread headers
+counts when it comes from the address we wrote to (mailer._unthreaded_reply). INBOX and
+Spam/Junk are read.
 Read-only on the mailboxes.
 """
 import email
@@ -122,7 +124,7 @@ def our_message(raw):
 
 # -- IMAP mailboxes (app passwords, Microsoft) -----------------------------------------
 # Header fields read for matching. Fetched in bulk with PEEK, so nothing is marked read.
-HEADER_FIELDS = "FROM DATE IN-REPLY-TO REFERENCES MESSAGE-ID CONTENT-TYPE"
+HEADER_FIELDS = "FROM DATE IN-REPLY-TO REFERENCES MESSAGE-ID CONTENT-TYPE SUBJECT AUTO-SUBMITTED PRECEDENCE"
 FETCH_CHUNK = 200
 # Studios answer late, but a reply to a months-old mail is not worth scanning every mailbox for.
 SCAN_WINDOW_DAYS = 90

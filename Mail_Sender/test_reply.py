@@ -117,8 +117,14 @@ class MatcherTest(unittest.TestCase):
 class ReviewTest(unittest.TestCase):
     """mailer.review() end to end against the fake server."""
 
-    def run_review(self, server, evidence, direct=()):
+    def run_review(self, server, evidence, direct=(), starts=None):
+        if starts is None:      # every mail we sent, by address: what pipeline.send_starts() returns
+            starts = {}
+            for _id, addr, _mid, started, *_ in [*evidence, *direct]:
+                if isinstance(addr, str) and started:
+                    starts.setdefault(addr.casefold(), []).append(started)
         with patch.object(mailer, "_load_env"), \
+                patch.object(mailer.pipeline, "send_starts", return_value=starts), \
                 patch.dict(os.environ, {"GMAIL_USER": ME, "GMAIL_APP_PASSWORD": "fake"}), \
                 patch.object(mailer.pipeline, "reply_evidence", return_value=evidence), \
                 patch.object(mailer.pipeline, "sender_accounts", return_value=[]), \
@@ -205,6 +211,56 @@ class ReviewTest(unittest.TestCase):
         code, status, _ = self.run_review(server, self.evidence())
         self.assertEqual(code, 0)
         status.assert_not_called()
+
+    # -- replies whose mail client sends no In-Reply-To / References (e.g. Kakao/Hanmail) --
+    def bare(self, sender="help <studio@example.com>", subject="RE: hi", date="Fri, 16 Oct 2026 12:00:00 +0000", extra=""):
+        return [mail(sender, ME, subject, date, message_id="<bare@x.y>", extra=extra), False]
+
+    def test_reply_without_thread_headers_from_the_address_we_wrote_to_marks_replied(self):
+        for subject in ("RE: hi", "Re: hi", "AW: hi", "回复：hi", "Odp: hi"):
+            server = FakeImap({"INBOX": [self.bare(subject=subject)]})
+            code, status, _ = self.run_review(server, self.evidence())
+            self.assertEqual(code, 0)
+            status.assert_called_once_with(1, "Replied")
+            self.assertTrue(server.peeked_only)
+
+    def test_mail_without_thread_headers_that_is_not_a_reply_from_that_address_is_ignored(self):
+        for message in (self.bare(sender="Carl <carl@example.com>"),                  # another address
+                        self.bare(subject="Our new trailer is out"),                  # not a reply subject
+                        self.bare(extra="Auto-Submitted: auto-replied\r\n"),           # an auto-responder
+                        self.bare(extra="Precedence: bulk\r\n"),                       # a mailing
+                        self.bare(date="Thu, 15 Oct 2026 12:00:00 +0000"),            # before the send
+                        self.bare(sender=ME)):                                        # our own copy
+            server = FakeImap({"INBOX": [message]})
+            _, status, _ = self.run_review(server, self.evidence())
+            status.assert_not_called()
+
+    def test_reply_without_thread_headers_goes_to_the_latest_mail_sent_to_that_address(self):
+        # two games of one studio, written to at 10:00 and 11:00; the bare reply at 12:00 answers the later one
+        later = (2, "studio@example.com", "<second@example.com>", "2026-10-16 11:00:00")
+        server = FakeImap({"INBOX": [self.bare()]})
+        _, status, _ = self.run_review(server, self.evidence(later))
+        status.assert_called_once_with(2, "Replied")
+        # a bare reply at 10:30 can only answer the first one
+        server = FakeImap({"INBOX": [self.bare(date="Fri, 16 Oct 2026 10:30:00 +0000")]})
+        _, status, _ = self.run_review(server, self.evidence(later))
+        status.assert_called_once_with(1, "Replied")
+        # the later mail went out as a game that is already Replied (not in this scan): still not the older one
+        server = FakeImap({"INBOX": [self.bare()]})
+        _, status, _ = self.run_review(server, self.evidence(),
+                                       starts={"studio@example.com": [STARTED, "2026-10-16 11:00:00"]})
+        status.assert_not_called()
+
+    def test_a_reply_that_names_another_message_never_uses_the_fallback(self):
+        server = FakeImap({"INBOX": [[mail("Studio <studio@example.com>", ME, "Re: hi", "Fri, 16 Oct 2026 12:00:00 +0000",
+                                           message_id="<r@x.y>", in_reply_to="<other@example.com>"), False]]})
+        _, status, _ = self.run_review(server, self.evidence())
+        status.assert_not_called()
+
+    def test_direct_outreach_reply_without_thread_headers_is_stored(self):
+        server = FakeImap({"INBOX": [self.bare(sender="Hiring <jobs@studio.example>")]})
+        self.run_review(server, [], direct=[(-7, "jobs@studio.example", OURS, STARTED, ME)])
+        self.assertEqual([r["appid"] for r in self.saved], [-7])
 
     def test_reply_buried_in_warmup_traffic_is_found_with_chunked_header_fetches(self):
         noise = [[mail(f"w{i}@pool.test", ME, f"Hi {i} | XQMW3MZ", "Fri, 16 Oct 2026 11:00:00 +0000",

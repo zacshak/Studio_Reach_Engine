@@ -285,7 +285,8 @@ def find_message_id(mailbox, rfc_message_id):
     return hits[0] if hits else None
 
 
-def thread_headers(mailbox, thread_id, names=("From", "Date", "In-Reply-To", "References")):
+def thread_headers(mailbox, thread_id, names=("From", "Date", "In-Reply-To", "References", "Subject",
+                                              "Auto-Submitted", "Precedence", "Content-Type")):
     """Raw header block (bytes) of every message in a thread, for header parsing."""
     data = execute(mailbox, client(mailbox).users().threads().get(
         userId="me", id=thread_id, format="metadata", metadataHeaders=list(names)))

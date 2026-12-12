@@ -92,7 +92,7 @@ test('the worker cron runs the automatic send check', async () => {
   try {
     await worker.scheduled({ scheduledTime: ON_TEN + 60000 }, { TURSO_URL: 'libsql://x', TURSO_TOKEN: 't' },
       { waitUntil: p => waits.push(p.catch(() => {})) });
-    assert.equal(waits.length, 2);
+    assert.equal(waits.length, 3);     // media cleanup, automatic send, daily reply check
     await Promise.all(waits);
   } finally { globalThis.fetch = original; }
 });

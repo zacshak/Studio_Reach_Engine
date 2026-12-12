@@ -79,7 +79,7 @@ export function registerWorkflowTools(server, env, run) {
     { appids: appids(100) }, WRITE, ({ appids }) => review(env, '/api/act', { action: 'keep_many', appids }));
   tool('accept_games', 'Accept up to 100 games for outreach (Triaged -> Verifying). Only games triaged as pass that have an email; untriaged, flagged and no-email games are refused. A verify run then checks each email and its media (rebuilt from Steam if missing): verified games become Accepted, dead addresses are cleared back to no-email (get_queues nomail). Returns accepted and failed with reasons.',
     { appids: appids(100) }, WRITE, ({ appids }) => review(env, '/api/act', { action: 'accept_many', appids }));
-  tool('reject_games', 'Permanently delete up to 1000 games: database rows plus queued R2 media cleanup. Cannot be undone. Rows in Sending are protected. Requires confirm="DELETE".',
+  tool('reject_games', 'Permanently delete up to 1000 games: database rows plus queued R2 media cleanup. Cannot be undone. Rows in Sending, Sent or Replied are protected. Requires confirm="DELETE".',
     { appids: appids(1000), confirm: z.literal('DELETE') }, DESTROY,
     ({ appids }) => review(env, '/api/act', { action: 'reject_all', appids }));
   tool('save_email_result', 'Record an email search for a Pending or Triaged game still awaiting an email. status=scraped needs 1-5 published addresses, best first (moves it from No-Mail to Approval); no_email or failed record the outcome. Never invent addresses.',
