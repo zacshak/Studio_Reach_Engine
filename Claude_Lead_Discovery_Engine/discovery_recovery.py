@@ -6,6 +6,8 @@ validated media AND remote index entry have been successfully published.
 """
 import json
 
+BULK_ROWS = 300   # rows per bulk statement
+
 SCHEMA = """CREATE TABLE IF NOT EXISTS pending_discovery (
     appid INTEGER PRIMARY KEY,
     name TEXT,
@@ -25,14 +27,16 @@ def record_snapshot(conn, total, items, today, now_iso, bootstrap=False):
         existing = {r[0] for r in conn.execute("SELECT appid FROM known_comingsoon")}
         bootstrap = bootstrap or not existing
         new_apps = [(appid, name) for appid, name in items if appid not in existing]
-        for appid, name in new_apps:
-            conn.execute(
-                "INSERT OR IGNORE INTO known_comingsoon(appid,name,first_seen) VALUES (?,?,?)",
-                (appid, name, today))
-            if not bootstrap:
+        # In bulk: a statement per page (two for each of ~470 new pages a day) held the
+        # database's single write lock for 7 minutes and stalled every dashboard write.
+        for start in range(0, len(new_apps), BULK_ROWS):
+            chunk = json.dumps(new_apps[start:start + BULK_ROWS])
+            for table, column in (("known_comingsoon", "first_seen"),
+                                  *(() if bootstrap else (("pending_discovery", "discovered_on"),))):
                 conn.execute(
-                    "INSERT OR IGNORE INTO pending_discovery(appid,name,discovered_on) VALUES (?,?,?)",
-                    (appid, name, today))
+                    f"INSERT OR IGNORE INTO {table}(appid,name,{column}) "
+                    "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]'), ? FROM json_each(?)",
+                    (today, chunk))
         conn.execute(
             "INSERT INTO snapshot_runs(run_at,total_apps,new_apps,mode) VALUES (?,?,?,?)",
             (now_iso, total, len(new_apps), "bootstrap" if bootstrap else "diff"))

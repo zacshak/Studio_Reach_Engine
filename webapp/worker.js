@@ -32,6 +32,7 @@ import { DIRECT_SCHEMA, conversationKey } from './direct.js';
 import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
+import { readWithSchema } from './schema.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, replyCheckStatus, startReplyCheck, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -208,7 +209,8 @@ export function conversations(rows, reviews = {}, today) {
 }
 
 export async function repliesList(env, run = sql) {
-  const [, , rows, reviews] = await run(env, [[REVIEW_SCHEMA], [DIRECT_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
+  // the read alone: a CREATE TABLE here would make every tab load wait for the write lock
+  const [rows, reviews] = await readWithSchema(env, run, [REVIEW_SCHEMA, DIRECT_SCHEMA], [[REPLIES_SQL], [REVIEWS_SQL]]);
   const replies = rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
     [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
   return { conversations: conversations(replies, reviewMap(reviews)) };

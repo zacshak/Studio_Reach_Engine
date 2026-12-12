@@ -98,6 +98,39 @@ class RecoveryTest(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshot_runs").fetchone()[0], 1)
         self.assertEqual(self.pending(), [])
 
+    def test_a_large_snapshot_is_written_in_a_few_statements(self):
+        # A statement per new page (two each for ~470 pages a day) held the database's single
+        # write lock for 7 minutes. The whole diff must go out in bulk, in one transaction.
+        self.snapshot([(1, "Historic")])
+        items = [(1, "Historic")] + [(a, f"Game {a} \"quoted\" ünï") for a in range(2, 702)]
+        sent = []
+        class Counting:
+            def __init__(self, conn): self._c = conn
+            def execute(self, *a):
+                sent.append(a[0].split()[0] + " " + a[0].split()[1]); return self._c.execute(*a)
+            def __getattr__(self, name): return getattr(self._c, name)
+        with self.connect() as conn:
+            bootstrap, new_apps = recovery.record_snapshot(Counting(conn), len(items), items, "2026-10-16", "now")
+        self.assertFalse(bootstrap)
+        self.assertEqual(len(new_apps), 700)
+        self.assertEqual(sent.count("INSERT OR"), 6)            # 700 pages, 300 per statement, two tables
+        self.assertEqual(len(sent), 9)                           # + BEGIN, the read and the run row
+        self.assertEqual(self.pending(), list(range(2, 702)))
+        with self.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*), min(first_seen), max(first_seen) FROM known_comingsoon WHERE appid > 1").fetchone(),
+                             (700, "2026-10-16", "2026-10-16"))
+            self.assertEqual(conn.execute("SELECT name FROM known_comingsoon WHERE appid=5").fetchone()[0], 'Game 5 "quoted" ünï')
+            self.assertEqual(conn.execute("SELECT name, discovered_on FROM pending_discovery WHERE appid=5").fetchone(), ('Game 5 "quoted" ünï', "2026-10-16"))
+        self.snapshot(items)                                     # the same list again: nothing new
+        self.assertEqual(self.pending(), list(range(2, 702)))
+
+    def test_a_bootstrap_snapshot_memorises_pages_without_queueing_them(self):
+        items = [(a, f"G{a}") for a in range(1, 400)]
+        bootstrap, new_apps = self.snapshot(items)
+        self.assertTrue(bootstrap)
+        self.assertEqual(len(new_apps), 399)
+        self.assertEqual(self.pending(), [])
+
     def test_failed_fetch_resumes_after_same_snapshot_without_local_file(self):
         self.queue()
         self.discover(lambda *args: (False, None, None))

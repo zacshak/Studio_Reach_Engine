@@ -14,6 +14,7 @@ Three ways to run it:
 (Daily mode drains pending_discovery, including unfinished work from prior runs.)
 """
 import argparse
+import json
 import csv
 import os
 import sys
@@ -63,10 +64,14 @@ def save_studio_counts(conn, developer_of, count=None):
     for developer in developer_of.values():
         if developer not in known:
             known[developer] = count(developer)
-    for appid, developer in developer_of.items():
-        if known[developer] is not None:
-            conn.execute("UPDATE scrape_tracker SET dev_game_count=? WHERE appid=?",
-                         (known[developer], appid))
+    # In bulk (a statement per game held the database's single write lock for minutes).
+    rows = [[appid, known[developer]] for appid, developer in developer_of.items()
+            if known[developer] is not None]
+    for start in range(0, len(rows), 300):
+        conn.execute(
+            "UPDATE scrape_tracker SET dev_game_count=json_extract(j.value,'$[1]') "
+            "FROM json_each(?) AS j WHERE scrape_tracker.appid=json_extract(j.value,'$[0]')",
+            (json.dumps(rows[start:start + 300]),))
     conn.commit()
     missing = sum(1 for d in developer_of.values() if known.get(d) is None)
     print(f"Studio game counts: {len(developer_of) - missing} saved"

@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from unittest.mock import Mock, call, patch
 
@@ -438,6 +439,116 @@ class PipelineTest(unittest.TestCase):
             c.commit()
         self.assertEqual(pipeline.seed_pending(), 2)
         self.assertEqual(pipeline.seed_pending(), 0)   # idempotent
+
+    def _count_writes(self):
+        """Wrap pipeline._rw so every statement sent on a write connection is recorded."""
+        real, sent = pipeline._rw, []
+        class Counting:
+            def __init__(self, conn): self._c = conn
+            def execute(self, *a):
+                sent.append(a[0]); return self._c.execute(*a)
+            def __getattr__(self, name): return getattr(self._c, name)
+        patcher = patch.object(pipeline, "_rw", lambda: Counting(real()))
+        patcher.start(); self.addCleanup(patcher.stop)
+        return sent
+
+    def test_stored_trigger_text_compares_equal_whatever_the_spacing(self):
+        # Turso re-formats stored SQL ("nullif (trim (" for "nullif(trim("); SQLite keeps it as written
+        ours = pipeline._TRIGGER_SQL
+        turso_style = ours.replace("IF NOT EXISTS ", "").replace("(", " (").replace(",", ", ").replace("\n", " ")
+        self.assertEqual(pipeline._ddl_text(turso_style), pipeline._ddl_text(ours))
+        self.assertNotEqual(pipeline._ddl_text(ours.replace("'Pending'", "'pending'")), pipeline._ddl_text(ours))
+        self.assertNotEqual(pipeline._ddl_text(None), pipeline._ddl_text(ours))
+
+    def test_init_tracker_on_a_current_database_only_reads(self):
+        # Every job runs init_tracker at start. Each CREATE ... IF NOT EXISTS is a write to
+        # Turso, and dropping and re-creating the trigger is two more: on a database that is
+        # already set up there must be none, so starting a job never takes the write lock.
+        sent = self._count_writes()
+        pipeline._ensured = False
+        pipeline.init_tracker()
+        writes = [q for q in sent if not q.lstrip().upper().startswith(("SELECT", "PRAGMA"))]
+        self.assertEqual(writes, [])
+        self.assertTrue(any("sqlite_master" in q for q in sent))
+
+    def test_init_tracker_recreates_a_trigger_that_differs_and_creates_what_is_missing(self):
+        with self._raw() as c:
+            c.execute("DROP TRIGGER trg_sync_scrape_tracker")
+            c.execute("CREATE TRIGGER trg_sync_scrape_tracker AFTER INSERT ON newly_added BEGIN SELECT 1; END")
+            c.execute("DROP TABLE reply_reviews")
+            c.execute("DROP INDEX mail_send_log_sender_time")
+            c.commit()
+        sent = self._count_writes()
+        pipeline._ensured = False
+        pipeline.init_tracker()
+        writes = [" ".join(q.split()[:3]) for q in sent if not q.lstrip().upper().startswith(("SELECT", "PRAGMA"))]
+        self.assertEqual(sorted(writes), ["CREATE INDEX IF", "CREATE TABLE IF", "CREATE TRIGGER IF", "DROP TRIGGER IF"])
+        with self._raw() as c:
+            stored = c.execute("SELECT sql FROM sqlite_master WHERE name='trg_sync_scrape_tracker'").fetchone()[0]
+            self.assertEqual(pipeline._ddl_text(stored), pipeline._ddl_text(pipeline._TRIGGER_SQL))
+            insert_lead(c, 2500, support_email="a@b.co")           # and it works: the new game gets its row
+            self.assertEqual(c.execute("SELECT scrape_status FROM scrape_tracker WHERE appid=2500").fetchone(), ("seeded",))
+        sent.clear()
+        pipeline._ensured = False
+        pipeline.init_tracker()                                    # current again: reads only
+        self.assertEqual([q for q in sent if not q.lstrip().upper().startswith(("SELECT", "PRAGMA"))], [])
+
+    def test_seed_pending_writes_nothing_when_nothing_changed(self):
+        # The nightly run used to re-save every untriaged game (1,720 statements, 14 minutes
+        # of holding the database's write lock). Unchanged rows must cost no write at all.
+        with self._raw() as c:
+            for appid in range(600, 640):
+                insert_lead(c, appid, support_email="a@b.co" if appid % 2 else "")
+            c.execute("UPDATE scrape_tracker SET triage_decision='pass', Mail_status='Triaged' WHERE appid < 610")
+            c.commit()
+            before = c.execute("SELECT * FROM scrape_tracker ORDER BY appid").fetchall()
+        sent = self._count_writes()
+        self.assertEqual(pipeline.seed_pending(), 0)
+        self.assertEqual(sent, [])
+        with self._raw() as c:
+            self.assertEqual(c.execute("SELECT * FROM scrape_tracker ORDER BY appid").fetchall(), before)
+
+    def test_seed_pending_reconciles_and_backfills_in_bulk(self):
+        with self._raw() as c:
+            for appid in range(1000, 1700):
+                insert_lead(c, appid, support_email="a@b.co")
+            # 650 need reconciling (their stored state disagrees with newly_added) ...
+            c.execute("UPDATE scrape_tracker SET scrape_status='pending', emails=NULL WHERE appid < 1650")
+            # ... one of them is triaged, one was accepted meanwhile and must be left alone ...
+            c.execute("UPDATE scrape_tracker SET triage_decision='pass', Mail_status='Triaged' WHERE appid=1001")
+            c.execute("UPDATE scrape_tracker SET Mail_status='Accepted' WHERE appid=1002")
+            # ... and 40 rows are missing from the tracker
+            c.execute("DELETE FROM scrape_tracker WHERE appid >= 1660")
+            c.commit()
+        sent = self._count_writes()
+        self.assertEqual(pipeline.seed_pending(), 40)
+        self.assertEqual(len(sent), 4)            # 649 updates in 3 statements + 40 inserts in 1
+        with self._raw() as c:
+            state = {r[0]: r[1:] for r in c.execute("SELECT appid, scrape_status, emails, Mail_status FROM scrape_tracker")}
+        self.assertEqual(len(state), 700)
+        self.assertEqual(state[1000], ("seeded", "a@b.co", "Pending"))
+        self.assertEqual(state[1001], ("seeded", "a@b.co", "Triaged"))      # keeps its triage
+        self.assertEqual(state[1002], ("pending", None, "Accepted"))        # untouched
+        self.assertEqual(state[1699], ("seeded", "a@b.co", "Pending"))      # backfilled
+        self.assertTrue(all(v == ("seeded", "a@b.co", "Pending") for k, v in state.items() if k not in (1001, 1002)))
+        self.assertEqual(pipeline.seed_pending(), 0)                        # and now nothing is left to do
+
+    def test_seed_pending_does_not_overwrite_a_game_accepted_after_it_read_the_table(self):
+        with self._raw() as c:
+            insert_lead(c, 1800, support_email="a@b.co")
+            c.execute("UPDATE scrape_tracker SET scrape_status='pending', emails=NULL WHERE appid=1800")
+            c.commit()
+        real = pipeline._rw
+        def accepted_meanwhile():
+            with self._raw() as c:
+                c.execute("UPDATE scrape_tracker SET Mail_status='Accepted', scrape_status='scraped', emails='x@y.co' WHERE appid=1800")
+                c.commit()
+            return real()
+        with patch.object(pipeline, "_rw", accepted_meanwhile):
+            pipeline.seed_pending()
+        with self._raw() as c:
+            self.assertEqual(c.execute("SELECT scrape_status, emails, Mail_status FROM scrape_tracker WHERE appid=1800").fetchone(),
+                             ("scraped", "x@y.co", "Accepted"))
 
     # ---- get_pending ---------------------------------------------------
     def test_get_pending_only_pending_and_limit(self):

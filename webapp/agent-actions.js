@@ -1,4 +1,5 @@
 import { setDecision } from './triage.js';
+import { readWithSchema } from './schema.js';
 // Backend for the MCP workflow tools. Every write uses the same guarded SQL as the
 // dashboard so an agent cannot move a row from a state the dashboard would refuse.
 
@@ -278,8 +279,8 @@ export async function restoreGames(env, body, sql, fetcher = fetch) {
 
 export async function restoreStatus(env, body, sql) {
   const appids = batchIds(body, 100);
-  const [, rows] = await sql(env, [[RESTORE_SCHEMA],
-    [`SELECT r.appid, r.status, r.detail, r.decision, r.requested_at, r.finished_at, s.Mail_status
+  const [rows] = await readWithSchema(env, sql, [RESTORE_SCHEMA],
+    [[`SELECT r.appid, r.status, r.detail, r.decision, r.requested_at, r.finished_at, s.Mail_status
       FROM restore_requests r LEFT JOIN scrape_tracker s ON s.appid=r.appid
       WHERE r.appid IN (SELECT value FROM json_each(?)) ORDER BY r.appid`, JSON.stringify(appids)]]);
   const found = new Set(rows.map(r => Number(r[0])));
