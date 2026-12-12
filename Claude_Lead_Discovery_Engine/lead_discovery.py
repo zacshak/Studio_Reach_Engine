@@ -170,6 +170,7 @@ def main():
     limiter = bf.RateLimiter(bf.MIN_INTERVAL, bf.MAX_PER_WINDOW, bf.WINDOW)
     rows, tracked_appids, ok, dropped = [], [], 0, 0
     developer_of = {}
+    today = datetime.now(bf.IST).date().isoformat()
     for idx, appid in enumerate(appids, 1):
         # Unpublished jobs may contain expired Steam CDN URLs. Refresh their
         # source on every attempt instead of retrying the same broken cache.
@@ -181,6 +182,21 @@ def main():
         else:
             success, norm, raw = bf.fetch_one(appid, limiter)
             tracked = False
+            gone = recovery.source_gone(conn, appid, raw, today) if durable else None
+            if gone == "retire":
+                try:
+                    pipeline.delete_lead(appid)     # tracker row, cached page and queue entry
+                except RuntimeError:
+                    pass                            # already mailed: keep its row for replies
+                recovery.retire_gone(conn, appid)
+                print(f"[{idx}/{len(appids)}] removed {appid}: Steam no longer lists this game")
+                dropped += 1
+                continue
+            if gone:
+                print(f"[{idx}/{len(appids)}] waiting {appid}: Steam says no such game; "
+                      "removed if it still says so on a later day")
+                dropped += 1
+                continue
             if durable and recovery.finish_ineligible(conn, appid, success, raw):
                 dropped += 1
                 continue

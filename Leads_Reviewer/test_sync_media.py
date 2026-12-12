@@ -44,6 +44,85 @@ class SyncDeferralTest(unittest.TestCase):
                 self.assertEqual(result['failed'],int(upload_error is not None))
 
 
+class SyncBatchTest(unittest.TestCase):
+    """Uploads run several at a time and are published in batches, so a run that is cut
+    short keeps what it finished."""
+
+    def run_sync(self, count, *, upload=None, argv=(), publish_every=40):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        folders = []
+        for appid in range(1, count + 1):
+            folder = os.path.join(root.name, f'Game_{appid}'); os.mkdir(folder)
+            with open(os.path.join(folder, f'{appid}.json'), 'w') as f: json.dump({'gameName': f'G{appid}'}, f)
+            folders.append((appid, folder))
+        self.events, self.index = [], {}
+        def update(mutate, client=None):
+            self.index = mutate(self.index)
+            self.events.append(('index', len(self.index)))
+            return self.index
+        def ack(conn, appids):
+            ids = sorted(int(a) for a in appids)
+            # acknowledged only after the index already holds them
+            self.assertTrue(all(str(a) in self.index for a in ids))
+            self.events.append(('ack', len(ids)))
+        self.report = os.path.join(root.name, 'report.json')
+        with patch.object(sync_media.media_store, 'write_enabled', return_value=True), \
+             patch.object(sync_media.media_store, '_client'), \
+             patch.object(sync_media, '_lead_folders', return_value=folders), \
+             patch.object(sync_media, 'PUBLISH_EVERY', publish_every), \
+             patch.object(sync_media.media_store, 'upload_dir', side_effect=upload) as self.upload, \
+             patch.object(sync_media.media_store, 'update_index', side_effect=update), \
+             patch.object(sync_media.pipeline, '_rw', return_value=Mock()), \
+             patch.object(sync_media.discovery_recovery, 'init_db') as self.init_db, \
+             patch.object(sync_media.discovery_recovery, 'ack_published', side_effect=ack), \
+             patch.object(sync_media, 'cleanup_r2') as self.cleanup, \
+             patch('builtins.print'):
+            code = sync_media.main(['--report', self.report, *argv])
+        with open(self.report) as f: self.result = json.load(f)
+        return code
+
+    def test_a_large_sync_is_published_and_acknowledged_in_batches(self):
+        self.assertEqual(self.run_sync(100, publish_every=40), 0)
+        self.assertEqual(self.upload.call_count, 100)
+        self.assertEqual([n for kind, n in self.events if kind == 'ack'], [40, 40, 20])
+        self.assertEqual(self.events[0], ('index', 40))          # index first, then the acknowledgement
+        self.assertEqual(len(self.index), 100)
+        self.assertEqual(self.init_db.call_count, 1)
+        self.assertEqual(self.result, {'uploaded': 100, 'failed': 0, 'deferred': [], 'out_of_time': 0})
+        self.cleanup.assert_called_once()
+
+    def test_uploads_run_several_at_a_time(self):
+        import threading, time as clock
+        active, peak, lock = [0], [0], threading.Lock()
+        def upload(*a, **k):
+            with lock:
+                active[0] += 1; peak[0] = max(peak[0], active[0])
+            clock.sleep(0.02)
+            with lock: active[0] -= 1
+        self.assertEqual(self.run_sync(40, upload=upload), 0)
+        self.assertGreater(peak[0], 1)
+        self.assertLessEqual(peak[0], sync_media.UPLOAD_WORKERS)
+        self.assertEqual(len(self.index), 40)
+
+    def test_past_the_deadline_nothing_new_starts_and_the_rest_stays_queued_without_failing(self):
+        self.assertEqual(self.run_sync(30, argv=['--deadline', '1']), 0)     # a deadline long gone
+        self.upload.assert_not_called()
+        self.assertEqual([e for e in self.events if e[0] == 'ack'], [])
+        self.assertEqual(self.result, {'uploaded': 0, 'failed': 0, 'deferred': [], 'out_of_time': 30})
+        self.assertEqual(self.run_sync(30, argv=['--deadline', '9999999999']), 0)
+        self.assertEqual(self.result['uploaded'], 30)
+
+    def test_one_failed_upload_fails_the_run_but_the_others_are_still_published(self):
+        def upload(folder, appid, card, client=None):
+            if appid == 7: raise RuntimeError('R2 unavailable')
+        self.assertEqual(self.run_sync(20, upload=upload), 1)
+        self.assertNotIn('7', self.index)
+        self.assertEqual(len(self.index), 19)
+        self.assertEqual(sum(n for kind, n in self.events if kind == 'ack'), 19)
+        self.assertEqual(self.result['failed'], 1)
+
+
 class CleanupTest(unittest.TestCase):
     def test_queue_rechecks_state_atomically_and_requires_deletion_guards(self):
         class Connection(sqlite3.Connection):
@@ -64,6 +143,14 @@ class CleanupTest(unittest.TestCase):
                 conn.execute(f'CREATE TRIGGER {name} BEFORE INSERT ON {table} BEGIN SELECT 1; END')
             self.assertEqual(sync_media._queue_cleanup([(1,'Game_1'),(2,'Game_2'),(3,'Game_3')]), 2)
         self.assertEqual(conn.execute('SELECT appid FROM media_cleanup_jobs ORDER BY appid').fetchall(), [(2,), (3,)])
+        # many candidates go out in a few statements, and a second pass queues nothing twice
+        sent = []
+        conn.set_trace_callback(lambda q: sent.append(q) if q.lstrip().upper().startswith('INSERT') else None)
+        with patch.object(sync_media.pipeline, '_rw', return_value=conn):
+            self.assertEqual(sync_media._queue_cleanup([(a, f'Game_{a}') for a in range(10, 710)]), 700)
+            self.assertEqual(len(sent), 3)
+            self.assertEqual(sync_media._queue_cleanup([(a, f'Game_{a}') for a in range(10, 710)]), 0)
+        self.assertEqual(conn.execute('SELECT count(*), min(folder) FROM media_cleanup_jobs WHERE appid >= 10').fetchone(), (700, 'Game_10'))
 
     def test_cleanup_preserves_concurrent_index_entries_and_unindexed_active_media(self):
         index = {"1": "keep_1", "2": "old_2"}

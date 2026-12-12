@@ -15,9 +15,61 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS pending_discovery (
 )"""
 
 
+# The first day Steam answered "no such game" for a queued game. A game it still denies on a
+# later day is retired; without this a delisted game stayed queued forever and every nightly
+# run ended as failed.
+GONE_SCHEMA = """CREATE TABLE IF NOT EXISTS discovery_gone (
+    appid INTEGER PRIMARY KEY,
+    first_on TEXT NOT NULL
+)"""
+
+
 def init_db(conn):
     conn.execute(SCHEMA)
+    conn.execute(GONE_SCHEMA)
     conn.commit()
+
+
+def _denied(appid, raw):
+    """True only for Steam's own explicit answer that the game does not exist."""
+    try:
+        entry = json.loads(raw).get(str(appid))
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return isinstance(entry, dict) and entry.get("success") is False
+
+
+def source_gone(conn, appid, raw, today):
+    """Track Steam's "no such game" answer for a queued game.
+
+    Returns "retire" when Steam also said so on an earlier day, "waiting" the first day, and
+    None for any other answer (a failed request or unreadable reply proves nothing). A real
+    answer in between clears the record, so the two days must be consecutive attempts.
+    """
+    if not _denied(appid, raw):
+        if raw:  # Steam answered with something else, so the game is not gone
+            conn.execute("DELETE FROM discovery_gone WHERE appid=?", (appid,))
+            conn.commit()
+        return None
+    conn.execute("INSERT OR IGNORE INTO discovery_gone(appid,first_on) VALUES (?,?)", (appid, today))
+    conn.commit()
+    first = conn.execute("SELECT first_on FROM discovery_gone WHERE appid=?", (appid,)).fetchone()[0]
+    return "retire" if first < today else "waiting"
+
+
+def retire_gone(conn, appid):
+    """Drop a retired game's queue entry and its record. Caller removes the lead itself."""
+    conn.execute("DELETE FROM pending_discovery WHERE appid=?", (appid,))
+    conn.execute("DELETE FROM discovery_gone WHERE appid=?", (appid,))
+    conn.commit()
+
+
+def gone_appids(conn):
+    """Queued games Steam currently denies; they wait one more day, they did not fail."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='discovery_gone'").fetchone():
+        return set()
+    return {int(r[0]) for r in conn.execute(
+        "SELECT appid FROM discovery_gone WHERE appid IN (SELECT appid FROM pending_discovery)")}
 
 
 def record_snapshot(conn, total, items, today, now_iso, bootstrap=False):
@@ -109,5 +161,7 @@ def ack_published(conn, appids):
     A local .complete file or sync exit code zero is not publication evidence.
     Repeating this after an ambiguous commit is safe.
     """
-    for appid in appids:
-        conn.execute("DELETE FROM pending_discovery WHERE appid=?", (int(appid),))
+    ids = [int(appid) for appid in appids]
+    for start in range(0, len(ids), BULK_ROWS):       # in bulk: one round trip, not one per game
+        conn.execute("DELETE FROM pending_discovery WHERE appid IN (SELECT value FROM json_each(?))",
+                     (json.dumps(ids[start:start + BULK_ROWS]),))
