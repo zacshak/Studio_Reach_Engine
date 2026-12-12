@@ -12,6 +12,7 @@ scraped results, so it is self-contained for export.
 """
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -451,15 +452,36 @@ def connect():
     return _rw()
 
 
+def _ddl_text(sql):
+    """A CREATE statement reduced for comparison with the copy the database stores: without
+    IF NOT EXISTS and without any whitespace. SQLite stores the text as written; Turso
+    re-formats it ("nullif (trim (" for "nullif(trim("), so spacing cannot be compared.
+    Letter case is kept: a changed string literal must still count as a change."""
+    return re.sub(r"\s+", "", re.sub(r"(?i)\bIF\s+NOT\s+EXISTS\b", "", sql or "")).rstrip(";")
+
+
 def init_tracker():
-    """Create the tracker table + auto-sync trigger; enable WAL. Idempotent."""
+    """Create the tracker table + auto-sync trigger; enable WAL. Idempotent.
+
+    On a database that is already set up this only reads. Every job runs it at start, and
+    each CREATE ... IF NOT EXISTS is still a write to Turso: about 25 of them in one open
+    transaction, plus dropping and re-creating the trigger, held the database's single write
+    lock for several seconds at the start of every job while the dashboard's writes waited."""
     global _ensured
     with closing(_rw()) as conn:
         if not TURSO_URL:
             conn.execute("PRAGMA journal_mode=WAL")  # local: readers don't block writer
             # (Turso manages its own storage/concurrency — WAL pragma N/A there)
-        conn.execute(f"CREATE TABLE IF NOT EXISTS scrape_tracker {_SCHEMA}")
-        conn.execute(DISCOVERY_RECOVERY_SCHEMA)
+        objects = dict(conn.execute("SELECT name, sql FROM sqlite_master").fetchall())
+
+        def create(name, ddl):
+            """Run a CREATE ... IF NOT EXISTS only when the table or index is missing."""
+            if name not in objects:
+                conn.execute(ddl)
+                objects[name] = ddl
+
+        create("scrape_tracker", f"CREATE TABLE IF NOT EXISTS scrape_tracker {_SCHEMA}")
+        create("pending_discovery", DISCOVERY_RECOVERY_SCHEMA)
         # migrate older DBs whose table predates a column (IF NOT EXISTS won't add it)
         have = {c[1] for c in conn.execute("PRAGMA table_info(scrape_tracker)")}
         if "support_info" not in have:
@@ -503,33 +525,33 @@ def init_tracker():
         for name, decl in TRIAGE_COLUMNS:
             if name not in cols:
                 conn.execute(f"ALTER TABLE scrape_tracker ADD COLUMN {name} {decl}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS triage_criteria {_TRIAGE_CRITERIA_SCHEMA}")
+        create("triage_criteria", f"CREATE TABLE IF NOT EXISTS triage_criteria {_TRIAGE_CRITERIA_SCHEMA}")
         if "email_issue" not in cols:  # why the last email was dropped (JSON), for the dashboard
             conn.execute("ALTER TABLE scrape_tracker ADD COLUMN email_issue TEXT")
         if "dev_game_count" not in cols:  # games the developer has on Steam, set at discovery
             conn.execute("ALTER TABLE scrape_tracker ADD COLUMN dev_game_count INTEGER")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS mail_bounce_state {_BOUNCE_STATE_SCHEMA}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS mail_bounce_log {_BOUNCE_LOG_SCHEMA}")
-        conn.execute("CREATE TABLE IF NOT EXISTS email_verification_cache "
-                     f"{_EMAIL_VERIFICATION_CACHE_SCHEMA}")
-        conn.execute("CREATE TABLE IF NOT EXISTS mail_send_attempt "
-                     f"{_MAIL_SEND_ATTEMPT_SCHEMA}")
+        create("mail_bounce_state", f"CREATE TABLE IF NOT EXISTS mail_bounce_state {_BOUNCE_STATE_SCHEMA}")
+        create("mail_bounce_log", f"CREATE TABLE IF NOT EXISTS mail_bounce_log {_BOUNCE_LOG_SCHEMA}")
+        create("email_verification_cache", "CREATE TABLE IF NOT EXISTS email_verification_cache "
+               f"{_EMAIL_VERIFICATION_CACHE_SCHEMA}")
+        create("mail_send_attempt", "CREATE TABLE IF NOT EXISTS mail_send_attempt "
+               f"{_MAIL_SEND_ATTEMPT_SCHEMA}")
         if "sender" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_send_attempt)")}:
             conn.execute("ALTER TABLE mail_send_attempt ADD COLUMN sender TEXT")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS sender_accounts {_SENDER_ACCOUNTS_SCHEMA}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS mail_send_log {_MAIL_SEND_LOG_SCHEMA}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS oauth_tokens {_OAUTH_TOKENS_SCHEMA}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS mail_replies {_MAIL_REPLIES_SCHEMA}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS reply_reviews {_REPLY_REVIEWS_SCHEMA}")
-        conn.execute(f"CREATE TABLE IF NOT EXISTS direct_outreach {_DIRECT_OUTREACH_SCHEMA}")
+        create("sender_accounts", f"CREATE TABLE IF NOT EXISTS sender_accounts {_SENDER_ACCOUNTS_SCHEMA}")
+        create("mail_send_log", f"CREATE TABLE IF NOT EXISTS mail_send_log {_MAIL_SEND_LOG_SCHEMA}")
+        create("oauth_tokens", f"CREATE TABLE IF NOT EXISTS oauth_tokens {_OAUTH_TOKENS_SCHEMA}")
+        create("mail_replies", f"CREATE TABLE IF NOT EXISTS mail_replies {_MAIL_REPLIES_SCHEMA}")
+        create("reply_reviews", f"CREATE TABLE IF NOT EXISTS reply_reviews {_REPLY_REVIEWS_SCHEMA}")
+        create("direct_outreach", f"CREATE TABLE IF NOT EXISTS direct_outreach {_DIRECT_OUTREACH_SCHEMA}")
         if "mark_read_pending" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
             # set by the dashboard's Mark as read; cleared once the mailbox has the read flag
             conn.execute("ALTER TABLE mail_replies ADD COLUMN mark_read_pending INTEGER NOT NULL DEFAULT 0")
         if "direction" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
             # 'in' = the studio's message, 'out' = ours later in the same thread
             conn.execute("ALTER TABLE mail_replies ADD COLUMN direction TEXT NOT NULL DEFAULT 'in'")
-        conn.execute("CREATE INDEX IF NOT EXISTS mail_send_log_sender_time "
-                     "ON mail_send_log(sender, sent_at)")
+        create("mail_send_log_sender_time", "CREATE INDEX IF NOT EXISTS mail_send_log_sender_time "
+               "ON mail_send_log(sender, sent_at)")
         # Column order is not a contract. Preserve additive columns, indexes and triggers.
         # guarantee the columns the trigger reads exist on newly_added, so an insert
         # can never abort with "no such column: NEW.x" (see _TRIGGER_NEEDS)
@@ -538,20 +560,30 @@ def init_tracker():
             for col in _TRIGGER_NEEDS:
                 if col not in na:
                     conn.execute(f'ALTER TABLE newly_added ADD COLUMN "{col}" TEXT')
-        # recreate the trigger so the latest definition always wins. COMMIT the DROP before
-        # the CREATE: on some libsql clients the two share an uncommitted implicit tx and the
-        # CREATE runs while the trigger still exists server-side -> "trigger already exists".
-        # CREATE ... IF NOT EXISTS is a further guard so this can never abort the run.
-        conn.execute("DROP TRIGGER IF EXISTS trg_sync_scrape_tracker")
-        conn.commit()
-        conn.execute(_TRIGGER_SQL)
-        conn.commit()
+        # Keep the trigger at its latest definition: re-create it only when the stored one
+        # differs. COMMIT the DROP before the CREATE: on some libsql clients the two share an
+        # uncommitted implicit tx and the CREATE runs while the trigger still exists
+        # server-side -> "trigger already exists". CREATE ... IF NOT EXISTS is a further
+        # guard so this can never abort the run.
+        if _ddl_text(objects.get("trg_sync_scrape_tracker")) != _ddl_text(_TRIGGER_SQL):
+            conn.execute("DROP TRIGGER IF EXISTS trg_sync_scrape_tracker")
+            conn.commit()
+            conn.execute(_TRIGGER_SQL)
+        if getattr(conn, "_in_transaction", False) or getattr(conn, "in_transaction", False) is True:
+            conn.commit()      # only when something was created: a current database gets no write
     _ensured = True
 
 
 def _ensure():
     if not _ensured:
         init_tracker()
+
+
+BULK_ROWS = 300   # rows per bulk statement: one round trip each, small enough for any payload limit
+
+
+def _chunks(rows, size=BULK_ROWS):
+    return [rows[i:i + size] for i in range(0, len(rows), size)]
 
 
 def _jload(v):
@@ -690,42 +722,60 @@ def seed_pending():
 
     Only untouched leads are reconciled; accepted/sent leads keep their outreach
     history. Returns the number of rows newly added to scrape_tracker.
+
+    Writes go out in bulk and only for rows that actually change. The database has one
+    writer at a time, and a statement per row (about 0.5 s each from a GitHub runner) held
+    that write lock for 14 minutes with 1,720 untriaged games, stalling every dashboard
+    write for as long.
     """
     _ensure()
     with closing(_ro()) as ro:
         src = ro.execute(
             "SELECT appid, name, short_description, website, support_info, "
             "developers, publishers, genres, fetched_at, release_date FROM newly_added").fetchall()
+        have = {r[0]: r[1:] for r in ro.execute(
+            "SELECT appid, scrape_status, Mail_status, emails, triage_decision FROM scrape_tracker")}
+    updates, inserts = [], []
+    for appid, name, brief, website, support, devs, pubs, genres, fetched_at, release in src:
+        email = _support_email(support)
+        status = discovery_status(email)
+        # A malformed Steam email is dropped, never stored: the lead has no email.
+        stored_email = email if status == "seeded" else None
+        if appid in have:
+            current_scrape, current_mail, current_email, triage = have[appid]
+            if (current_mail in ("Pending", "Triaged", "Invalid")
+                    and current_scrape in ("pending", "seeded", "invalid")):
+                target_mail = "Pending" if triage is None else "Triaged"   # UNACCEPTED_SQL
+                if (current_scrape, current_email, current_mail) != (status, stored_email, target_mail):
+                    updates.append([appid, status, stored_email])
+            continue
+        inserts.append([appid, name, brief, f"https://store.steampowered.com/app/{appid}/",
+                        website or "", support or "", _names(devs), _names(pubs), _genres(genres),
+                        stored_email, status, "Pending", fetched_at, _release_date(release)])
+        have[appid] = (status, "Pending", stored_email, None)
+    if not updates and not inserts:
+        return 0
+    columns = (*SEED_COLS, "emails", "scrape_status", "Mail_status", "added_at", "release_date")
     with closing(_rw()) as conn:
-        have = {r[0]: (r[1], r[2]) for r in conn.execute(
-            "SELECT appid, scrape_status, Mail_status FROM scrape_tracker")}
-        added = 0
-        for appid, name, brief, website, support, devs, pubs, genres, fetched_at, release in src:
-            email = _support_email(support)
-            status = discovery_status(email)
-            # A malformed Steam email is dropped, never stored: the lead has no email.
-            stored_email = email if status == "seeded" else None
-            if appid in have:
-                current_scrape, current_mail = have[appid]
-                if (current_mail in ("Pending", "Triaged", "Invalid")
-                        and current_scrape in ("pending", "seeded", "invalid")):
-                    conn.execute(
-                        "UPDATE scrape_tracker SET scrape_status=?, emails=?, "
-                        f"Mail_status={UNACCEPTED_SQL} WHERE appid=?",
-                        (status, stored_email, appid))
-                continue
+        for chunk in _chunks(updates):
+            # The status guard repeats the check above inside the statement, so a game
+            # accepted or sent since the read is left alone.
             conn.execute(
-                f"INSERT INTO scrape_tracker ({','.join(SEED_COLS)}, emails, scrape_status, "
-                "Mail_status, added_at, release_date) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (appid, name, brief, f"https://store.steampowered.com/app/{appid}/",
-                 website or "", support or "", _names(devs), _names(pubs), _genres(genres),
-                 stored_email, status, "Pending", fetched_at,
-                 _release_date(release)),
-            )
-            have[appid] = (status, "Pending")
-            added += 1
+                "UPDATE scrape_tracker SET scrape_status=json_extract(j.value,'$[1]'), "
+                f"emails=json_extract(j.value,'$[2]'), Mail_status={UNACCEPTED_SQL} "
+                "FROM json_each(?) AS j WHERE scrape_tracker.appid=json_extract(j.value,'$[0]') "
+                "AND scrape_tracker.Mail_status IN ('Pending','Triaged','Invalid') "
+                "AND scrape_tracker.scrape_status IN ('pending','seeded','invalid')",
+                (json.dumps(chunk),))
+        for chunk in _chunks(inserts):
+            conn.execute(
+                f"INSERT INTO scrape_tracker ({','.join(columns)}) SELECT "
+                + ",".join(f"json_extract(value,'$[{i}]')" for i in range(len(columns)))
+                + " FROM json_each(?) WHERE NOT EXISTS "
+                "(SELECT 1 FROM scrape_tracker s WHERE s.appid=json_extract(value,'$[0]'))",
+                (json.dumps(chunk),))
         conn.commit()
-    return added
+    return len(inserts)
 
 
 def get_pending(limit=None):

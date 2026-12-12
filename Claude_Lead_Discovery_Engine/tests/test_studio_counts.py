@@ -81,7 +81,25 @@ class SaveStudioCountsTest(unittest.TestCase):
             events.append("lookup")
             return 2
         lead_discovery.save_studio_counts(Conn(), {1: "A", 2: "B", 3: "A"}, count=count)
-        self.assertEqual(events, ["lookup", "lookup", "write", "write", "write", "commit"])
+        # ... and the writes are one bulk statement, not one per game (each is a round trip
+        # that holds the database's single write lock)
+        self.assertEqual(events, ["lookup", "lookup", "write", "commit"])
+
+    def test_many_games_are_written_in_a_few_statements(self):
+        with self.conn:
+            for appid in range(10, 710):
+                self.conn.execute("INSERT INTO scrape_tracker (appid, game_name) VALUES (?,?)", (appid, f"G{appid}"))
+        writes = []
+        class Counting:
+            def __init__(self, conn): self.conn = conn
+            def execute(self, *a):
+                writes.append(a[0]); return self.conn.execute(*a)
+            def commit(self): self.conn.commit()
+        lead_discovery.save_studio_counts(Counting(self.conn), {a: f"Dev{a % 7}" for a in range(10, 710)},
+                                          count=lambda dev: int(dev[3:]) + 1)
+        self.assertEqual(len(writes), 3)                       # 700 games, 300 per statement
+        rows = dict(self.conn.execute("SELECT appid, dev_game_count FROM scrape_tracker WHERE appid >= 10"))
+        self.assertEqual(rows, {a: a % 7 + 1 for a in range(10, 710)})
 
 
 if __name__ == "__main__":

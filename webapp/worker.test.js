@@ -343,7 +343,7 @@ test('replies list groups every message of a game into one conversation, in orde
     'meshak@xrevise.cc', direction === 'out' ? 'Meshak' : 'Michal', from, 'Re: FixIt', when, status, body,
     direction === 'out' ? null : 'FixIt?', direction === 'out' ? null : 'hey', direction === 'out' ? null : '2026-11-12T12:30:34Z',
     '2026-11-22 10:00:00', direction];
-  const run = async (_env, stmts) => { asked = stmts; return [[], [], [   // newest first, as REPLIES_SQL orders them
+  const run = async (_env, stmts) => { asked = stmts; return [[   // newest first, as REPLIES_SQL orders them
     [...row('<d1@x>', -3, '2026-11-18T09:00:00Z', 'unread', 'We are hiring.', 'in', 'jobs@studio.co').slice(0, 2), 'Studio Co',
       ...row('<d1@x>', -3, '2026-11-18T09:00:00Z', 'unread', 'We are hiring.', 'in', 'jobs@studio.co').slice(3), 'Strategy 12', 'Ann', 'jobs@studio.co'],
     row('<r2@x>', 7, '2026-11-21T09:00:00Z', 'unread', 'Thanks, looking now.', 'in'),
@@ -352,7 +352,8 @@ test('replies list groups every message of a game into one conversation, in orde
     row('<r1@x>', 7, '2026-11-19T14:32:54Z', 'replied', 'Send me your portfolio.', 'in')],
     [['7', '2026-11-20T10:00:00Z', '2026-11-20T09:00:00Z', 'replied', null, 'sent portfolio']]]; };
   const { conversations: list } = await repliesList({}, run);
-  assert.deepEqual(asked, [[REVIEW_SCHEMA], [DIRECT_SCHEMA], [REPLIES_SQL], [REVIEWS_SQL]]);
+  // reads only: a CREATE TABLE in this request would wait for the database's write lock
+  assert.deepEqual(asked, [[REPLIES_SQL], [REVIEWS_SQL]]);
   assert.equal(list[0].review.decision, 'replied');
   assert.equal(list[0].review_state, 'new_activity');                     // the studio wrote again after the review
   assert.equal(list[1].review, null);
@@ -385,6 +386,23 @@ test('conversation status follows the latest message', () => {
   assert.equal(conversationStatus([m('in', 'read', '1'), m('out', 'sent', '2'), m('in', 'unread', '3')]), 'unread');
   assert.equal(conversationStatus([m('in', 'unread', '1'), m('out', 'sent', '2')]), 'unread');   // still unread inbound
   assert.deepEqual(conversations([]), []);
+});
+
+test('replies list creates its tables only when one is missing, then reads again', async () => {
+  const calls = [];
+  let created = false;
+  const run = async (_env, stmts) => {
+    calls.push(stmts.map(s => s[0]));
+    if (stmts[0][0] === REVIEW_SCHEMA) { created = true; return [[], []]; }
+    if (!created) throw new Error('SQLite error: no such table: reply_reviews');
+    return [[], []];
+  };
+  assert.deepEqual(await repliesList({}, run), { conversations: [] });
+  assert.deepEqual(calls, [[REPLIES_SQL, REVIEWS_SQL], [REVIEW_SCHEMA, DIRECT_SCHEMA], [REPLIES_SQL, REVIEWS_SQL]]);
+  // any other failure is passed on untouched, with no table creation
+  const failing = [];
+  await assert.rejects(repliesList({}, async (_e, stmts) => { failing.push(stmts.length); throw new Error('The operation was aborted due to timeout'); }), /aborted due to timeout/);
+  assert.deepEqual(failing, [2]);
 });
 
 test('mark conversation read only changes unread studio messages of that game', () => {
