@@ -7,6 +7,10 @@
 //   npx wrangler secret put GH_REPO          (owner/repo, e.g. zacshak/Studio_Reach_Engine)
 //   npx wrangler secret put GH_PAT           (GitHub PAT with actions:write, for the
 //                                             "Send scheduled mails" / draft buttons)
+//   npx wrangler secret put SENDER_ACCOUNTS (same JSON as the GitHub secret: {"email": "app password"};
+//                                             lets "Mark as read" set the flag in Google mailboxes)
+//   npx wrangler secret put MS_TOKEN_KEY     (same value as the GitHub secret; Microsoft mailboxes)
+//   npx wrangler secret put GOOGLE_SA_KEY    (the service account key JSON; Workspace inboxes)
 //   npx wrangler deploy
 //
 // Static page (public/) is served by Workers Assets; /api/* and /media/* hit worker.js.

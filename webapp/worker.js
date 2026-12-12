@@ -29,6 +29,7 @@ import { draftRequest } from './drafting.js';
 import { saveSocials, readSocialRequestBody, SOCIAL_FIELDS } from './socials.js';
 import { REVIEW_SCHEMA, REVIEWS_SQL, reviewMap, reviewState, saveReviews } from './reviews.js';
 import { DIRECT_SCHEMA, conversationKey } from './direct.js';
+import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -381,15 +382,13 @@ async function act(env, body) {
       if (!replyId || replyId.length > 998) throw new Error("invalid reply_id");
       const [changed] = await sql(env, [[MARK_READ_SQL, replyId]]);
       if (!changed.length) throw new Refused("That reply is not unread any more.");
-      await dispatchWorkflow(env, "mark_read");   // sets the read flag in the mailbox
-      break;
+      return { ok: true, mailbox: 'queued' };     // fetch() then sets the read flag in the mailbox
     }
     case "mark_conversation_read": { // Replies view: every unread studio message of one conversation
       const appid = conversationKey(body.appid);   // a game, or a direct outreach mail (< 0)
       const [changed] = await sql(env, [[MARK_CONVERSATION_READ_SQL, appid]]);
       if (!changed.length) throw new Refused("Nothing unread in that conversation any more.");
-      await dispatchWorkflow(env, "mark_read");
-      return { ok: true, marked: changed.map(r => r[0]) };
+      return { ok: true, marked: changed.map(r => r[0]), mailbox: 'queued' };
     }
     case "review_conversation": case "review_conversations": // Replies: record that a thread was reviewed
       return saveReviews(env, body, sql);
@@ -415,6 +414,21 @@ export {
   sql, updateJSON,
 };
 
+// Sets the read flag in the mailboxes for every queued "Mark as read". A click also starts the
+// "Mark replies read" workflow, but only for mailboxes the worker has no credential for.
+export async function markMailboxes(env, { fallback = false, deps } = {}) {
+  try {
+    const result = await markPending(env, sql, deps);
+    if (result.marked || result.missing || result.failed || result.other)
+      console.log(JSON.stringify({ event: 'mark_read', ...result }));
+    if (fallback && result.other) await dispatchWorkflow(env, 'mark_read', deps?.fetcher);
+    return result;
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'mark_read_failed', message: String(error?.message || error) }));
+    return null;
+  }
+}
+
 export default {
   async scheduled(event, env, ctx) {
     if (env.ROLLOUT_PAUSED === 'true') return;
@@ -428,6 +442,9 @@ export default {
     }).catch(error => {
       console.error(JSON.stringify({ event: 'auto_send_failed', message: error.message }));
     }));
+    // retry "Mark as read" requests a click could not finish (mailbox unreachable at the time)
+    if (new Date(event?.scheduledTime ?? Date.now()).getUTCMinutes() % RETRY_EVERY_MIN === 5)
+      ctx.waitUntil(markMailboxes(env));
   },
   async fetch(req, env, ctx) {
     const path = new URL(req.url).pathname;
@@ -474,6 +491,7 @@ export default {
         if (path === "/api/act" && req.method === "POST") {
           const result = await act(env, await req.json());
           response = json(result);
+          if (result.mailbox === 'queued' && ctx?.waitUntil) ctx.waitUntil(markMailboxes(env, { fallback: true }));
           if (result.cleanup === 'queued' && ctx?.waitUntil) {
             ctx.waitUntil(cleanupJobs(env, sql, updateJSON).catch(error =>
               console.error(JSON.stringify({ event: 'media_cleanup_deferred', message: error.message }))));
