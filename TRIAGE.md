@@ -14,9 +14,10 @@ Evidence
 
 Pass
 - 3D games with clearly polished, professional looking art and real time gameplay, including co-op sims, vehicle or delivery games, crafting plus combat, and shooters.
+- Real time 3D games with characters and combat or action pass even with asset pack or stylized low poly art, chibi characters, flat shading, or a few rough spots. Flag 3D only when it is untextured, whitebox or placeholder dominated.
 - Production quality is the bar, not the genre or the length of the feature list: a full game loop does not rescue amateur looking visuals.
 - Genre labels like "simulator", "job" or "management" do not count against a game; judge what the screenshots show.
-- Examples the owner wants kept: Dead End Delivery (first person zombie horde shooter with a bus), Fast Food Together (realistic 3D co-op restaurant sim), Delivery Simulator Demo (3D city driving and delivery), Blacksmithkin (first person forging plus arena combat), Destroy Dracula (3D squad action).
+- Examples the owner wants kept: Dead End Delivery (first person zombie horde shooter with a bus), Fast Food Together (realistic 3D co-op restaurant sim), Delivery Simulator Demo (3D city driving and delivery), Blacksmithkin (first person forging plus arena combat), Destroy Dracula (3D squad action), Knight Sky (low poly chibi MMO-lite with party combat), Thaumyrium (third person 3D fantasy action RPG).
 
 Flag
 - Any 2D or pixel art game, however polished or detailed: side-scrollers, 2.5D, platformers and isometric 2D. Also top down or overhead games where the cars or characters are small, voxel included. Polish does not rescue these.
