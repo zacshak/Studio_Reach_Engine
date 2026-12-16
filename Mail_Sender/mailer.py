@@ -183,10 +183,15 @@ def load_accounts(*, record=False):
             acct.password = "oauth" if _ms_connected(email) else ""
         if acct.ready and (acct.gmail or acct.imap):
             mailboxes.append(acct)
-        problem = _account_problem(acct) or ("paused (daily cap 0)" if not acct.cap else "")
+        problem = _account_problem(acct)
         if problem:
             if record:
                 pipeline.set_sender_status(email, problem)
+            continue
+        if not acct.cap:
+            # Paused (daily cap 0): not a sign-in problem, so the last sign-in result is kept.
+            # Overwriting it made the dashboard ask to connect a Microsoft mailbox again
+            # after every send run, although its sign-in was still valid.
             continue
         senders.append(acct)
     # The legacy inbox still receives replies to mails sent before rotation.

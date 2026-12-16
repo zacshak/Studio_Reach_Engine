@@ -760,7 +760,8 @@ function sendersPanel() {
     const status = r.daily_cap === 0 ? "paused (cap 0)"
       : (r.status || (r.provider === "microsoft" ? "Microsoft not connected yet" : "not used yet"));
     const warn = r.daily_cap > 0 && !canSend(r);
-    const connect = r.provider === "microsoft" && !r.status?.startsWith("ok")
+    // Offered only when the sign-in is missing or failed. "paused" is about the cap, not the sign-in.
+    const connect = r.provider === "microsoft" && !/^(ok|paused)/.test(r.status || "")
       ? ` <button ${accountsBusy ? 'disabled' : ''} onclick="connectMicrosoft('${escapeHtml(r.email)}')">Connect</button>` : '';
     return `<tr><td>${escapeHtml(r.email)}</td><td>${escapeHtml(r.provider)}</td>
       <td class="num">${r.sent_24h} / ${r.daily_cap}${full ? ' <span class="badge">full</span>' : ''}</td>
