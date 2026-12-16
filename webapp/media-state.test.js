@@ -687,3 +687,23 @@ test('campaign search, filters and sorting narrow and order the leads', async ()
   run("campFilter.state='';campFilter.flags='none'"); assert.deepEqual(ids(), [1]);
   run("campFilter.flags='Already in tracker'"); assert.deepEqual(ids(), [2]);
 });
+
+test('campaign leads are counted on the review tabs by mail stage, and a sent mail with a reply counts as Replied', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  await run('load()');
+  run(`C = ${JSON.stringify([
+    { strategy: 's18', id: 1, studio: 'A', mail_status: 'Verifying' }, { strategy: 's18', id: 2, studio: 'B', mail_status: 'Accepted' },
+    { strategy: 's18', id: 3, studio: 'C', mail_status: 'Drafted' }, { strategy: 's18', id: 4, studio: 'D', mail_status: 'Scheduled' },
+    { strategy: 's18', id: 5, studio: 'E', mail_status: 'Sent', replied: true }, { strategy: 's18', id: 6, studio: 'F', mail_status: 'Sent', replied: false },
+    { strategy: 's18', id: 7, studio: 'G', mail_status: 'New', tracker_match: 'Game (Sent)' }, { strategy: 's18', id: 8, studio: 'H', mail_status: 'New', flags: 'Already in tracker' },
+  ])}`);
+  const ids = t => Array.from(run(`campStageLeads('${t}').map(x => x.id)`));
+  assert.deepEqual([ids('accepted'), ids('mail'), ids('scheduled'), ids('pending')], [[1, 2], [3], [4], []]);
+  assert.deepEqual(Array.from(run('C.map(campStage)')), ['Verifying', 'Accepted', 'Drafted', 'Scheduled', 'Replied', 'Sent', 'New', 'New']);
+  assert.deepEqual(Array.from(run('C.filter(campHeld).map(x => x.id)')), [7, 8]);
+  run("campFilter.stage='Replied'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [5]);
+  run("tab='mail'"); assert.equal(run('campMode()'), false, 'review tabs open on the Steam cards');
+  run("viewKind.mail='campaign'"); assert.equal(run('campMode()'), true);
+  run("tab='pending'"); assert.equal(run('campMode()'), false);
+  assert.match(run('campTiles()'), /<b>2<\/b><span>Not mailed yet<\/span>[\s\S]*<b>1<\/b><span>Replied<\/span>/);
+});
