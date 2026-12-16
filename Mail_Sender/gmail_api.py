@@ -173,10 +173,12 @@ def execute(mailbox, request, *, sleep=time.sleep):
 
 # -- send ---------------------------------------------------------------------
 def build_message(mailbox, to, subject, body, *, name=None, message_id=None,
-                  in_reply_to=None, references=None):
+                  in_reply_to=None, references=None, cc=None):
     msg = EmailMessage()
     msg["From"] = f"{name} <{mailbox}>" if name else mailbox
     msg["To"] = to
+    if cc:
+        msg["Cc"] = cc
     msg["Subject"] = subject
     msg["Message-ID"] = message_id or make_msgid(domain=mailbox.rsplit("@", 1)[-1])
     msg["Date"] = formatdate(usegmt=True)
