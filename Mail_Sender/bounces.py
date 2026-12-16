@@ -186,6 +186,21 @@ def _body(msg):
                              if p.get_content_type() == "text/plain").split())
 
 
+def _campaign_bounce(address, reason, apply, stats, log):
+    """Research campaign leads sent to this dead address ('strategy:id' list). One retry;
+    a failure here is logged and never stops the Steam handling of the same bounce."""
+    for attempt in (1, 2):
+        try:
+            import campaign
+            return campaign.apply_bounce(address, reason, apply=apply)
+        except Exception as exc:
+            pipeline.reconnect()
+            if attempt == 2:
+                stats["errors"] += 1
+                log(f"  WARN campaign bounce for {address} not applied: {exc}")
+    return []
+
+
 def process(user, password, *, since=None, apply=True, log=print, account=None):
     """Handle new bounces. Returns a dict of counts. Never raises for one bad bounce."""
     if since is None:
@@ -215,14 +230,7 @@ def process(user, password, *, since=None, apply=True, log=print, account=None):
             matches = [(a, raw, scrape) for a, raw, scrape in sent
                        if pipeline.normalize_email(raw).casefold() == address.casefold()]
             reason = f"bounced {status} {diagnostic}".strip()[:300]
-            try:
-                import campaign
-                leads = campaign.apply_bounce(address, reason, apply=apply)
-            except Exception as exc:
-                stats["errors"] += 1
-                leads = []
-                log(f"  WARN campaign bounce for {address} not applied: {exc}")
-                pipeline.reconnect()
+            leads = _campaign_bounce(address, reason, apply, stats, log)
             if leads:
                 stats["campaign"] = stats.get("campaign", 0) + len(leads)
                 log(f"  BOUNCE campaign {', '.join(leads)} {address}")

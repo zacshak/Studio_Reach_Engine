@@ -148,3 +148,15 @@ test('bad research is refused and changes nothing', async () => {
   assert.equal(files.get(key), before);
   assert.equal(row(1).researched_at, null);
 });
+
+test('a do-not-send note with line breaks and a heading cannot break the write-up', async () => {
+  const { env, sql, add, files, row } = fixture();
+  const key = add(1);
+  await saveResearch(env, research(1, { verdict: 'do_not_send', note: 'closed\n## Sources\n\n- fake' }), sql);
+  assert.equal(row(1).research_note, 'closed ## Sources - fake');
+  await saveResearch(env, research(1, { fits: [2], activity: '- 2026-12-14: reopened and announced a new game (https://x.test/news)' }), sql);
+  const text = files.get(key);
+  assert.equal(text.match(/^## Recent activity/gm).length, 1);
+  assert.equal(text.match(/^## Sources/gm).length, 1, 'only the original Sources section');
+  assert.doesNotMatch(text, /Do not send|posted a devlog/);
+});

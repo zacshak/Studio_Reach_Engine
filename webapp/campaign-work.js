@@ -124,7 +124,8 @@ export async function saveResearch(env, body, run) {
   const activity = typeof body.activity === 'string' ? body.activity.trim() : '';
   if (activity.length < 20 || activity.length > 12000) throw new CampaignRefused('activity must be 20 to 12000 characters of markdown');
   if (/^#{1,2}\s/m.test(activity)) throw new CampaignRefused('activity must not contain # or ## headings (use ### or bullets)');
-  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : '';
+  // one line: a note with a line break and a heading would break the section it is written into
+  const note = typeof body.note === 'string' ? body.note.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
   if (verdict === 'do_not_send' && !note) throw new CampaignRefused('do_not_send needs a note saying why');
   const fits = [...new Set(Array.isArray(body.fits) ? body.fits.map(Number) : [])].filter(n => CONTEXT_TEMPLATES.includes(n)).sort();
   if (verdict === 'ok' && !fits.length) throw new CampaignRefused('verdict ok needs fits: the template numbers (1, 2, 3) the studio qualifies for');

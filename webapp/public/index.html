@@ -739,7 +739,7 @@ function renderHome(view) {
       ? `<button class="tile" onclick="openTab('${target}')"><b>${c[key] ?? 0}</b><span>${label}</span></button>`
       : `<div class="tile"><b>${c[key] ?? 0}</b><span>${label}</span></div>`).join("")).join("");
   const controls = (S.pendingDrafts ? ghaBtn("✍️ Draft accepted mails", "draft") : "") +
-    (S.scheduled ? ghaBtn("📨 Send scheduled mails", "send") : "");
+    (S.scheduled || campStageLeads("scheduled").some((x) => campStage(x) === "Scheduled") ? ghaBtn("📨 Send scheduled mails", "send") : "");
   paint(view, `${controls ? `<div class="bulk top">${controls}</div>` : ""}<div class="home">${tiles}${campTiles()}</div>${sendersPanel()}`);
   view.querySelectorAll('.bulk.top button').forEach(button => {
     button.disabled = bulkBusy || button.hasAttribute('data-unavailable') || writeBusy || pendingCards.size > 0 || failed.length > 0;
@@ -837,6 +837,7 @@ function campStageLeads(t) {
   return stages && C ? C.filter((x) => stages.includes(campStage(x))) : [];
 }
 const campMode = () => !!CAMP_TABS[tab] && viewKind[tab] === "campaign";
+const campStageSorted = () => campStageLeads(tab).sort((a, b) => String(a.status_at || "").localeCompare(String(b.status_at || "")) || a.id - b.id);
 function setKind(kind) { viewKind[tab] = kind; shot = 0; armed = null; showAll = false; renderedHTML = null; render(); }
 function paintKindBar() {
   const bar = $("#kindbar");
@@ -923,7 +924,7 @@ function renderCampStage(view) {
     paint(view, `<div class="empty">${escapeHtml(campError || "Loading campaign…")}</div>`);
     return;
   }
-  const leads = campStageLeads(tab).sort((a, b) => String(a.status_at || "").localeCompare(String(b.status_at || "")) || a.id - b.id);
+  const leads = campStageSorted();
   const dis = campBusy ? "disabled" : "";
   const card = (x) => {
     const stage = campStage(x), key = escapeHtml(campKey(x));
@@ -957,8 +958,14 @@ function campTiles() {
     (n.Sending ? tile("Sending", "Sending", cards("scheduled")) : "") + tile("Sent", "Sent, no reply", table("Sent")) +
     tile("Replied", "Replied", table("Replied")) + tile("Bounced", "Bounced", table("Bounced"));
 }
+// A load asked for while one is running would return the state from before a change just
+// made (an Approve click during the 45 s refresh), so it waits and then loads again.
+let campReload = null;
 async function loadCampaign() {
-  if (campLoading) return;
+  if (campLoading) {
+    campReload ||= new Promise((resolve) => { campReloadDone = resolve; });
+    return campReload;
+  }
   campLoading = true;
   try {
     const r = await fetch("/api/campaign", { signal: AbortSignal.timeout(30000), cache: "no-store" });
@@ -967,7 +974,14 @@ async function loadCampaign() {
     C = body.leads || []; campError = ""; campVersion++;
   } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
   finally { campLoading = false; render(); }
+  if (campReload) {
+    const done = campReloadDone;
+    campReload = null;
+    await loadCampaign();
+    done();
+  }
 }
+let campReloadDone = () => {};
 function campRows() {
   const words = campFilter.q.toLowerCase().split(/\s+/).filter(Boolean);
   const rows = C.filter((x) => {
@@ -1092,8 +1106,10 @@ async function openCamp(key) {
 }
 function closeCamp() { campOpen = null; $("#cpanel").hidden = true; paintCampRows(); }
 function campStep(d) {
-  const i = campShown.findIndex((x) => campKey(x) === campOpen);
-  const next = campShown[i + d];
+  // in a review tab the arrows walk that tab's campaign cards; in the table, the rows shown
+  const list = campMode() ? campStageSorted() : campShown;
+  const i = list.findIndex((x) => campKey(x) === campOpen);
+  const next = list[i + d];
   if (i >= 0 && next) openCamp(campKey(next));
 }
 // Markdown -> HTML for the details files: headings, quotes, lists, tables, bold, links.
@@ -1612,7 +1628,7 @@ load();
 loadCampaign();   // campaign counts for Home and the review tabs
 // Campaign leads change while a verify or send run works, so they are re-read on their own timer.
 if (typeof setInterval === "function") setInterval(() => {
-  if (C && !campBusy && !campLoading && document.visibilityState === "visible") loadCampaign();
+  if (!campBusy && !campLoading && document.visibilityState === "visible") loadCampaign();
 }, 45000);
 
 // ---- auto refresh ----

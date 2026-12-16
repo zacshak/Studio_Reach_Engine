@@ -707,3 +707,25 @@ test('campaign leads are counted on the review tabs by mail stage, and a sent ma
   run("tab='pending'"); assert.equal(run('campMode()'), false);
   assert.match(run('campTiles()'), /<b>2<\/b><span>Not mailed yet<\/span>[\s\S]*<b>1<\/b><span>Replied<\/span>/);
 });
+
+test('a campaign reload asked for during a running load waits, then loads the newer state', async () => {
+  const answers = [];
+  let served = 0;
+  const { run } = fixture(async url => {
+    if (url !== '/api/campaign') return response(emptyState);
+    const n = ++served;
+    return new Promise(resolve => answers.push(() => resolve(response({ leads: [{ strategy: 's18', id: 1, studio: 'A', mail_status: n === 1 ? 'Drafted' : 'Scheduled' }] }))));
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  if (!served) run('loadCampaign()');          // the page's own first load, still in flight
+  await tick();
+  assert.equal(served, 1);
+  const again = run('loadCampaign()');         // what an Approve click does while that load runs
+  let done = false; again.then(() => { done = true; });
+  answers.shift()(); for (let i = 0; i < 5; i++) await tick();
+  assert.equal(run('C[0].mail_status'), 'Drafted', 'the running load returned the older state');
+  assert.equal(done, false, 'so the second call is still waiting');
+  assert.equal(served, 2, 'and a fresh load was started for it');
+  answers.shift()(); await again;
+  assert.equal(run('C[0].mail_status'), 'Scheduled');
+});
