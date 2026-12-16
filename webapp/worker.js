@@ -6,6 +6,7 @@
 //   GET  /api/state   -> Home counts + all review views (1 DB round-trip + 1 R2 get)
 //   GET  /api/replies -> studio replies for the Replies view (newest first, with both mails,
 //                        each conversation's review record and review_state)
+//   GET  /api/campaign -> research campaign leads for the Campaign view (see campaign.js)
 //   POST /api/act     -> {action, ...} — triage_pass / pass / flag / accept / accept_many /
 //                        verify_status /
 //                        reject / reject_all / approve / approve_all / trigger /
@@ -33,6 +34,7 @@ import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
 import { readWithSchema } from './schema.js';
+import { campaignList } from './campaign.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, replyCheckStatus, startReplyCheck, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -502,6 +504,7 @@ export default {
           response = json(await workflowRuns(env, await req.json()));
         if (path === "/api/state") response = json(await state(env));
         if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env));
+        if (path === "/api/campaign" && req.method === "GET") response = json(await campaignList(env, sql));
         if (path === "/api/replies/check" && req.method === "GET") response = json(await replyCheckStatus(env));
         if (path === "/api/act" && req.method === "POST") {
           const result = await act(env, await req.json());

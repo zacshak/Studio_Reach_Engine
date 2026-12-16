@@ -105,6 +105,49 @@
   #toast:empty { display: none; }
   .shotsall img { width: 100%; border-radius: 10px; margin-top: .4rem; display: block; }
   .badge.warn { background: #3b2f0b; color: #fde68a; }
+  /* Campaign view: research leads table + a side panel with the lead's write-up */
+  main:has(#view.wide) { max-width: 1500px; }
+  .cbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
+  .cbar input, .cbar select { background: #161b26; color: #e6e6e6; border: 1px solid #262b36;
+    border-radius: 8px; padding: .4rem .6rem; font: inherit; font-size: .88rem; }
+  .cbar input { flex: 1 1 220px; min-width: 160px; }
+  .cbar input:focus, .cbar select:focus { outline: none; border-color: #3b82f6; }
+  .cbar .meta { margin: 0 0 0 auto; }
+  .cwrap { overflow-x: auto; border: 1px solid #262b36; border-radius: 10px; }
+  .ctable { width: 100%; border-collapse: collapse; font-size: .86rem; }
+  .ctable th { position: sticky; top: 0; background: #161b26; color: #9aa4b2; text-align: left; font-weight: 600;
+    padding: .5rem .6rem; white-space: nowrap; cursor: pointer; user-select: none; border-bottom: 1px solid #262b36; }
+  .ctable th:hover, .ctable th.on { color: #fff; }
+  .ctable td { padding: .45rem .6rem; border-bottom: 1px solid #1c212c; vertical-align: top; overflow-wrap: anywhere; }
+  .ctable tbody tr { cursor: pointer; }
+  .ctable tbody tr:hover { background: #161b26; }
+  .ctable tbody tr.on { background: #1b2330; box-shadow: inset 3px 0 #3b82f6; }
+  .ctable td.num { color: #6b7280; white-space: nowrap; }
+  .ctable td.studio { font-weight: 600; color: #e6e6e6; min-width: 150px; }
+  .ctable td.make { min-width: 240px; color: #c9d1dc; }
+  .ctable td.nowrap { white-space: nowrap; }
+  .pill.ok { background: #064e3b; color: #a7f3d0; white-space: nowrap; }
+  .pill.check { background: #3b2f0b; color: #fde68a; white-space: nowrap; }
+  .pill.flag { background: #4a1d1d; color: #fecaca; display: inline-block; margin: 0 .2rem .2rem 0; }
+  #cpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 100vw); z-index: 5; background: #0e1117;
+    border-left: 1px solid #262b36; box-shadow: -12px 0 32px #000a; display: flex; flex-direction: column; }
+  #cpanel[hidden] { display: none; }
+  #cpanel .phead { display: flex; align-items: center; gap: .5rem; padding: .6rem .9rem; border-bottom: 1px solid #262b36; }
+  #cpanel .phead .title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cpanel .phead button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36; border-radius: 8px;
+    padding: .3rem .65rem; cursor: pointer; font: inherit; }
+  #cpanel .phead button:hover { border-color: #3b82f6; }
+  #cpanel .pbody { overflow-y: auto; padding: .4rem 1.1rem 2rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .md h1 { font-size: 1.35rem; margin: .8rem 0 .3rem; }
+  .md h2 { font-size: 1rem; margin: 1.3rem 0 .4rem; color: #9aa4b2; text-transform: uppercase; letter-spacing: .04em; }
+  .md h3 { font-size: .95rem; margin: 1rem 0 .3rem; }
+  .md blockquote { margin: .6rem 0; padding: .5rem .8rem; border-left: 3px solid #3b82f6; background: #161b26; border-radius: 0 8px 8px 0; }
+  .md ul { padding-left: 1.2rem; margin: .4rem 0; }
+  .md li { margin: .2rem 0; }
+  .md p { margin: .5rem 0; }
+  .md table { border-collapse: collapse; width: 100%; font-size: .86rem; margin: .5rem 0; }
+  .md th, .md td { border: 1px solid #262b36; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  .md th { background: #161b26; color: #9aa4b2; }
   /* Replies view: vertical list, then one reply with both mails */
   .rlist { display: flex; flex-direction: column; gap: .5rem; }
   .ritem { display: block; width: 100%; text-align: left; background: #161b26; color: #c9d1dc;
@@ -189,6 +232,7 @@
   <button class="tab" data-tab="scheduled">📨 Scheduled <b></b></button>
   <button class="tab" data-tab="replies">💬 Replies <b></b></button>
   <button class="tab" data-tab="mail">📧 Mail <b></b></button>
+  <button class="tab" data-tab="campaign">🔎 Campaign <b></b></button>
   <button class="refresh" onclick="load()" aria-label="Refresh dashboard">↻</button>
 </header>
 <main>
@@ -198,6 +242,14 @@
   </div>
   <div id="view"></div>
 </main>
+<aside id="cpanel" hidden aria-label="Lead details">
+  <div class="phead"><span class="title" id="cpanelTitle"></span>
+    <button onclick="campStep(-1)" aria-label="Previous lead">←</button>
+    <button onclick="campStep(1)" aria-label="Next lead">→</button>
+    <a id="cpanelLink" target="_blank" rel="noopener">Open file ↗</a>
+    <button onclick="closeCamp()" aria-label="Close details">✕</button></div>
+  <div class="pbody md" id="cpanelBody"></div>
+</aside>
 <div id="toast" role="alert" aria-live="assertive"></div>
 <dialog id="verifyDialog" aria-labelledby="verifyTitle">
   <h2 id="verifyTitle">Not accepted</h2>
@@ -533,9 +585,12 @@ function render() {
     b.classList.toggle("on", t === tab);
     const count = b.querySelector("b");
     // Replies tab: unread replies only, so a new reply stands out
-    if (count) count.textContent = t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length;
+    if (count) count.textContent = t === "campaign" ? (C ? C.length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length;
   });
   const view = $("#view");
+  view.className = tab === "campaign" ? "wide" : "";
+  if (tab !== "campaign" && campOpen) closeCamp();
+  if (tab === "campaign") { renderCampaign(view); return; }
   if (tab === "home") { renderHome(view); return; }
   if (tab === "replies") { renderReplies(view); return; }
   const list = Q[tab];
@@ -722,6 +777,194 @@ async function connectMicrosoft(email) {
   } catch (e) { accountsBusy = false; toast(`Connect ${email}: ${e.message}`); render(); }
 }
 function openTab(t) { tab = t; shot = 0; armed = null; showAll = false; render(); }
+
+// ---- Campaign view: research leads in a table; click a row for its full write-up ----
+let C = null;                 // /api/campaign leads (null until loaded)
+let campError = "", campLoading = false;
+let campOpen = null;          // "strategy:id" of the lead shown in the side panel
+let campShown = [];           // the filtered, sorted rows currently in the table
+const campFilter = { q: "", strategy: "", status: "", state: "", email_type: "", flags: "" };
+const campSort = { key: "id", dir: 1 };
+const campDocs = new Map();   // details_key -> markdown text
+const CAMP_COLS = [["id", "#"], ["studio", "Studio"], ["best_email", "Best email"], ["email_type", "Type"],
+  ["what_they_make", "What they make"], ["state", "State"], ["registered_date", "Registered"],
+  ["status", "Status"], ["flags", "Flags"]];
+const campKey = (x) => `${x.strategy}:${x.id}`;
+async function loadCampaign() {
+  if (campLoading) return;
+  campLoading = true;
+  try {
+    const r = await fetch("/api/campaign", { signal: AbortSignal.timeout(30000), cache: "no-store" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || r.status);
+    C = body.leads || []; campError = "";
+  } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
+  finally { campLoading = false; render(); }
+}
+function campRows() {
+  const words = campFilter.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = C.filter((x) => {
+    for (const k of ["strategy", "status", "state", "email_type"]) if (campFilter[k] && x[k] !== campFilter[k]) return false;
+    if (campFilter.flags === "none" ? x.flags : campFilter.flags === "any" ? !x.flags
+      : campFilter.flags && !(x.flags || "").split("; ").includes(campFilter.flags)) return false;
+    if (!words.length) return true;
+    const text = [x.studio, x.best_email, x.what_they_make, x.founders, x.website, x.steam_game, x.platforms]
+      .filter(Boolean).join(" ").toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+  const { key, dir } = campSort;
+  return rows.sort((a, b) => {
+    const va = a[key], vb = b[key];
+    if (va == null || vb == null) return (va == null) - (vb == null) || a.id - b.id;   // blanks last
+    return (typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), undefined, { sensitivity: "base" })) * dir || a.id - b.id;
+  });
+}
+function campOptions(key, label, values, extra = []) {
+  const options = [["", label], ...extra, ...values.map((v) => [v, v])];
+  return `<select aria-label="${label}" onchange="campFilter.${key}=this.value;paintCampRows()">${options.map(([v, l]) =>
+    `<option value="${escapeHtml(v)}" ${campFilter[key] === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>`;
+}
+function renderCampaign(view) {
+  if (C === null) {
+    if (!campLoading && !campError) loadCampaign();
+    renderedHTML = null;
+    view.innerHTML = `<div class="empty">${escapeHtml(campError || "Loading campaign…")}</div>`;
+    return;
+  }
+  if (view.querySelector("#campBody")) { paintCampRows(); return; }   // keep the search box and its focus
+  const uniq = (k) => [...new Set(C.map((x) => x[k]).filter(Boolean))].sort();
+  const flags = [...new Set(C.flatMap((x) => (x.flags || "").split("; ")).filter(Boolean))].sort();
+  const strategies = uniq("strategy");
+  renderedHTML = null;
+  view.innerHTML = `
+    <div class="cbar">
+      <input type="search" placeholder="Search studio, email, game, founder…" aria-label="Search leads"
+        value="${escapeHtml(campFilter.q)}" oninput="campFilter.q=this.value;paintCampRows()">
+      ${strategies.length > 1 ? campOptions("strategy", "All batches", strategies) : ""}
+      ${campOptions("status", "All statuses", uniq("status"))}
+      ${campOptions("state", "All states", uniq("state"))}
+      ${campOptions("email_type", "All email types", uniq("email_type"))}
+      ${campOptions("flags", "Any flags or none", flags, [["none", "No flags"], ["any", "Has a flag"]])}
+      <span class="meta" id="campCount"></span>
+    </div>
+    <div class="cwrap"><table class="ctable"><thead><tr>${CAMP_COLS.map(([k, l]) =>
+      `<th data-k="${k}" onclick="setCampSort('${k}')">${l}<span></span></th>`).join("")}</tr></thead>
+      <tbody id="campBody"></tbody></table></div>`;
+  paintCampRows(true);
+}
+let campPainted = "";
+function paintCampRows(force = false) {
+  const body = $("#campBody");
+  if (!body || !C) return;
+  campShown = campRows();
+  const signature = JSON.stringify([campFilter, campSort, campOpen, C.length, campShown.length]);
+  if (!force && signature === campPainted) return;
+  campPainted = signature;
+  $("#campCount").textContent = campShown.length === C.length ? `${C.length} studios` : `${campShown.length} of ${C.length} studios`;
+  document.querySelectorAll(".ctable th").forEach((th) => {
+    const on = th.dataset.k === campSort.key;
+    th.classList.toggle("on", on);
+    th.querySelector("span").textContent = on ? (campSort.dir > 0 ? " ▲" : " ▼") : "";
+  });
+  body.innerHTML = campShown.map((x) => `
+    <tr class="${campKey(x) === campOpen ? "on" : ""}" onclick="openCamp('${escapeHtml(campKey(x))}')">
+      <td class="num">${x.id}</td>
+      <td class="studio">${escapeHtml(x.studio)}${/^https?:\/\//i.test(x.website || "")
+        ? ` <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener" title="Website" onclick="event.stopPropagation()">🔗</a>` : ""}</td>
+      <td class="nowrap">${escapeHtml(x.best_email || "")}</td>
+      <td class="nowrap">${escapeHtml(x.email_type || "")}</td>
+      <td class="make">${escapeHtml(x.what_they_make || "")}</td>
+      <td>${escapeHtml(x.state || "")}</td>
+      <td class="nowrap" title="${escapeHtml(x.registered || "")}">${escapeHtml(x.registered_date || x.registered || "")}</td>
+      <td><span class="pill ${/^confirmed/i.test(x.status || "") ? "ok" : "check"}">${escapeHtml(x.status || "")}</span></td>
+      <td>${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
+    </tr>`).join("") || '<tr><td colspan="9" class="empty">No studios match.</td></tr>';
+}
+function setCampSort(key) {
+  if (campSort.key === key) campSort.dir = -campSort.dir; else { campSort.key = key; campSort.dir = 1; }
+  paintCampRows();
+}
+async function openCamp(key) {
+  const lead = C?.find((x) => campKey(x) === key);
+  if (!lead) return;
+  campOpen = key;
+  paintCampRows();
+  $("#cpanelTitle").textContent = lead.studio;
+  const link = $("#cpanelLink");
+  if (/^https?:\/\//i.test(lead.details_url || "")) { link.href = lead.details_url; link.hidden = false; } else link.hidden = true;
+  const body = $("#cpanelBody");
+  $("#cpanel").hidden = false;
+  if (!lead.details_key) { body.innerHTML = '<div class="empty">No details file for this studio.</div>'; return; }
+  if (!campDocs.has(lead.details_key)) {
+    body.innerHTML = '<div class="empty">Loading…</div>';
+    try {
+      const r = await fetch("/media/" + lead.details_key.split("/").map(encodeURIComponent).join("/"), { signal: AbortSignal.timeout(30000) });
+      if (!r.ok) throw new Error(r.status === 404 ? "the details file is missing" : r.status);
+      campDocs.set(lead.details_key, await r.text());
+    } catch (e) {
+      if (campOpen === key) body.innerHTML = `<div class="empty">Could not load the details: ${escapeHtml(e.message)}</div>`;
+      return;
+    }
+  }
+  if (campOpen !== key) return;   // another row was opened while this one loaded
+  body.innerHTML = mdHtml(campDocs.get(lead.details_key));
+  body.scrollTop = 0;
+}
+function closeCamp() { campOpen = null; $("#cpanel").hidden = true; paintCampRows(); }
+function campStep(d) {
+  const i = campShown.findIndex((x) => campKey(x) === campOpen);
+  const next = campShown[i + d];
+  if (i >= 0 && next) openCamp(campKey(next));
+}
+// Markdown -> HTML for the details files: headings, quotes, lists, tables, bold, links.
+// Everything is escaped first; only http(s) links become clickable.
+function mdInline(text) {
+  const link = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>|]+)/g;
+  let out = "", last = 0, m;
+  const plain = (t) => escapeHtml(t).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/&lt;&gt;/g, "");
+  while ((m = link.exec(text))) {
+    out += plain(text.slice(last, m.index));
+    let url = m[2] || m[3], label = m[1] || null, tail = "";
+    if (!label) { const cut = url.match(/[.,;:)\]]+$/); if (cut) { tail = cut[0]; url = url.slice(0, -tail.length); } label = url; }
+    out += `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${plain(label)}</a>${escapeHtml(tail)}`;
+    last = m.index + m[0].length;
+  }
+  return out + plain(text.slice(last));
+}
+function mdHtml(source) {
+  const lines = String(source).replace(/\r/g, "").replace(/^---\n[\s\S]*?\n---\n/, "").split("\n");
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  let out = "", i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const heading = line.match(/^(#{1,3})\s+(.*)$/);
+    if (heading) { out += `<h${heading[1].length}>${mdInline(heading[2])}</h${heading[1].length}>`; i++; continue; }
+    if (/^\s*\|/.test(line)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(cells(lines[i++]));
+      const hasHead = rows[1]?.every((c) => /^:?-+:?$/.test(c));
+      const body = hasHead ? rows.slice(2) : rows;
+      out += `<table>${hasHead ? `<thead><tr>${rows[0].map((c) => `<th>${mdInline(c)}</th>`).join("")}</tr></thead>` : ""}<tbody>${
+        body.map((r) => `<tr>${r.map((c) => `<td>${mdInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      out += "<ul>";
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) out += `<li>${mdInline(lines[i++].replace(/^\s*[-*]\s+/, ""))}</li>`;
+      out += "</ul>"; continue;
+    }
+    if (/^>\s?/.test(line)) {
+      const quote = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) quote.push(mdInline(lines[i++].replace(/^>\s?/, "")));
+      out += `<blockquote>${quote.join("<br>")}</blockquote>`; continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,3}\s|>|\s*[-*]\s|\s*\|)/.test(lines[i])) para.push(mdInline(lines[i++]));
+    out += `<p>${para.join("<br>")}</p>`;
+  }
+  return out;
+}
 
 // ---- Replies view: one conversation per game -> the whole thread in order -> back ----
 let R = null;                 // /api/replies conversations, latest activity first (null until loaded)
@@ -1168,6 +1411,13 @@ document.querySelectorAll(".tab").forEach((b) =>
   b.addEventListener("click", () => { tab = b.dataset.tab; shot = 0; armed = null; showAll = false; render(); }));
 document.addEventListener("keydown", (e) => {
   if (tab === "replies" && openReply && e.key === "Escape") { closeReply(); return; }
+  if (tab === "campaign" && campOpen) {
+    if (e.key === "Escape") { closeCamp(); return; }
+    if (!/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) {
+      if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); campStep(-1); return; }
+      if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); campStep(1); return; }
+    }
+  }
   if (/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) return;   // typing / picking a sort
   if (!Q || !Q[tab]?.length) return;
   const key = e.key.toLowerCase();
