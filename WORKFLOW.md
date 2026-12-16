@@ -413,7 +413,7 @@ unique), `sent_at`.
 ---
 
 ## Cold-mail templates (in R2)
-The 4 templates are the drafter's source of truth at R2 key `cold_mails.txt`. Edit and push:
+The 3 templates are the drafter's source of truth at R2 key `cold_mails.txt`. Edit and push:
 ```
 python SRE.py --sync-templates                          # push the tracked templates file
 python SRE.py --sync-templates path\to\Cold_Mails.txt   # or push a specific file
