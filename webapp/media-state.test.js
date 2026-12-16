@@ -745,3 +745,10 @@ test('rejected campaign studios are kept out of the table and the tab count, and
   assert.match(run('campTiles()'), /<b>2<\/b><span>Rejected<\/span>/);
   assert.match(run('campTiles()'), /<b>1<\/b><span>Not mailed yet<\/span>/);
 });
+
+test('the campaign table source has no template slot left inside a plain string', () => {
+  // a ${...} inside '...' or "..." is shown to the user as raw text
+  const script = html.slice(html.indexOf('<script>'));
+  const plain = [...script.matchAll(/'[^'\n`]*\$\{[^'\n`]*'/g)].map(m => m[0]).filter(text => !/`/.test(text));
+  assert.deepEqual(plain.filter(text => /class="empty"/.test(text)), []);
+});
