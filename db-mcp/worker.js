@@ -7,6 +7,7 @@ import { registerDraftTools } from './drafting.js';
 import { registerTriagePrompt } from './triage-rules.js';
 import { registerSocialTools } from './socials.js';
 import { registerWorkflowTools } from './workflow.js';
+import { registerCampaignTools } from './campaign.js';
 
 export const TABLES = ['scrape_tracker', 'newly_added', 'known_comingsoon'];
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -113,6 +114,7 @@ export function makeServer(env) {
   registerTriagePrompt(server);
   registerSocialTools(server, env, execute);
   registerWorkflowTools(server, env, execute);
+  registerCampaignTools(server, env);
   return server;
 }
 

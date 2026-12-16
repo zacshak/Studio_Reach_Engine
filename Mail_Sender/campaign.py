@@ -61,6 +61,9 @@ LEAD_COLUMNS = (
     ("sent_at", "TEXT"),
     ("direct_id", "INTEGER"),           # direct_outreach.id of the sent mail (reply tracking)
     ("status_at", "TEXT"),
+    # research before drafting (webapp/campaign-work.js)
+    ("researched_at", "TEXT"), ("research_verdict", "TEXT"), ("research_note", "TEXT"),
+    ("template_fits", "TEXT"), ("mail_template", "INTEGER"),
 )
 EMAIL_COLUMNS = (("verify_result", "TEXT"), ("verify_reason", "TEXT"), ("verified_at", "TEXT"))
 

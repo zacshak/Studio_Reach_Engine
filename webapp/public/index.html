@@ -817,7 +817,7 @@ let campOpen = null;          // "strategy:id" of the lead shown in the side pan
 let campShown = [];           // the filtered, sorted rows currently in the table
 const campFilter = { q: "", stage: "", strategy: "", status: "", state: "", email_type: "", flags: "" };
 const campSort = { key: "id", dir: 1 };
-const campDocs = new Map();   // details_key -> markdown text
+const campDocs = new Map();   // details_key|researched_at -> markdown text
 const CAMP_COLS = [["id", "#"], ["studio", "Studio"],
   ["what_they_make", "What they make"], ["state", "State"], ["registered_date", "Registered"],
   ["stage", "Mail"], ["status", "Status"], ["flags", "Flags"]];
@@ -882,6 +882,16 @@ function campPick(key, on) { if (on) campPicked.add(key); else campPicked.delete
 function campPickShown(on) { for (const x of campShown) if (on && campStage(x) === "New") campPicked.add(campKey(x)); else campPicked.delete(campKey(x)); paintCampRows(true); }
 function campLead(key) { return C?.find((x) => campKey(x) === key); }
 function campDo(action, key, extra) { const lead = campLead(key); if (lead) campAct(action, [lead], extra); }
+// What research said about a lead, and the template chosen for it.
+function campResearch(x) {
+  const stage = campStage(x);
+  if (stage === "New" || stage === "Verifying" || stage === "Rejected") return "";
+  if (stage !== "Accepted") return x.mail_template ? `<div class="meta">Template ${x.mail_template}</div>` : "";
+  if (!x.researched_at) return '<div class="meta">Waiting for research</div>';
+  if (x.research_verdict === "do_not_send") return `<div class="note">⚠ Research says do not send: ${escapeHtml(x.research_note || "no reason given")}</div>`;
+  if (x.research_verdict === "no_recent_activity" && !x.mail_template) return '<div class="note">No recent activity found. Needs your decision.</div>';
+  return `<div class="meta">Researched ${escapeHtml(fmtShort(x.researched_at))}${x.mail_template ? ` · template ${x.mail_template}` : ""} · waiting for a draft</div>`;
+}
 function campRecipients(x) {
   return x.to_email ? `<div class="to">To: ${escapeHtml(x.to_email)}${x.cc_email ? ` · Cc: ${escapeHtml(x.cc_email)}` : ""}</div>` : "";
 }
@@ -900,7 +910,7 @@ function paintCampStage() {
   if (stage === "Rejected") acts.push(b("Restore", "restore"));
   box.innerHTML = `<div class="cstage"><span class="pill st-${stage}">${stage}</span>
     ${campHeld(x) ? `<div class="note">⚠ Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}</div>` : ""}
-    ${campRecipients(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+    ${campRecipients(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
     ${x.mail_subject && ["Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced"].includes(stage)
       ? `<details><summary>${escapeHtml(x.mail_subject)}</summary><div class="text" style="white-space:pre-wrap">${escapeHtml(x.mail_body || "")}</div></details>` : ""}
     ${x.sender ? `<div class="meta">From ${escapeHtml(x.sender)}${x.sent_at ? ` · ${escapeHtml(fmtLong(x.sent_at))}` : ""}</div>` : ""}
@@ -922,10 +932,10 @@ function renderCampStage(view) {
       : stage === "Scheduled" ? b("Unschedule", "unschedule")
       : stage === "Accepted" ? b("Reject", "reject") : "";
     return `<div class="ccard">
-      <h3><a onclick="openCamp('${key}')">${escapeHtml(x.studio)}</a> <span class="pill st-${stage}">${stage === "Accepted" ? "Waiting for a draft" : stage === "Verifying" ? "Verifying email" : stage}</span>
+      <h3><a onclick="openCamp('${key}')">${escapeHtml(x.studio)}</a> <span class="pill st-${stage}">${stage === "Verifying" ? "Verifying email" : stage}</span>
         <span class="pill direct">${escapeHtml(x.strategy)}</span></h3>
       <div class="meta">${escapeHtml(x.what_they_make || "")}</div>
-      ${campRecipients(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+      ${campRecipients(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
       ${x.mail_subject && stage !== "Accepted" && stage !== "Verifying" ? `<div class="subj">${escapeHtml(x.mail_subject)}</div><div class="text">${escapeHtml(x.mail_body || "")}</div>` : ""}
       ${acts ? `<div class="acts">${acts}</div>` : ""}</div>`;
   };
@@ -1064,19 +1074,20 @@ async function openCamp(key) {
   const body = $("#cpanelBody");
   $("#cpanel").hidden = false;
   if (!lead.details_key) { body.innerHTML = '<div class="empty">No details file for this studio.</div>'; return; }
-  if (!campDocs.has(lead.details_key)) {
+  const doc = `${lead.details_key}|${lead.researched_at || ""}`;   // research adds to the file
+  if (!campDocs.has(doc)) {
     body.innerHTML = '<div class="empty">Loading…</div>';
     try {
-      const r = await fetch("/media/" + lead.details_key.split("/").map(encodeURIComponent).join("/"), { signal: AbortSignal.timeout(30000) });
+      const r = await fetch("/media/" + lead.details_key.split("/").map(encodeURIComponent).join("/"), { signal: AbortSignal.timeout(30000), cache: "no-store" });
       if (!r.ok) throw new Error(r.status === 404 ? "the details file is missing" : r.status);
-      campDocs.set(lead.details_key, await r.text());
+      campDocs.set(doc, await r.text());
     } catch (e) {
       if (campOpen === key) body.innerHTML = `<div class="empty">Could not load the details: ${escapeHtml(e.message)}</div>`;
       return;
     }
   }
   if (campOpen !== key) return;   // another row was opened while this one loaded
-  body.innerHTML = mdHtml(campDocs.get(lead.details_key));
+  body.innerHTML = mdHtml(campDocs.get(doc));
   body.scrollTop = 0;
 }
 function closeCamp() { campOpen = null; $("#cpanel").hidden = true; paintCampRows(); }

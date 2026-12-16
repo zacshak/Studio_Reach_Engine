@@ -37,6 +37,7 @@ import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
 import { readWithSchema } from './schema.js';
 import { campaignList, campaignAct } from './campaign.js';
+import { campaignQueue, campaignContext, saveResearch } from './campaign-work.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, replyCheckStatus, startReplyCheck, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
 // ---- Turso over HTTP (Hrana v2 pipeline; one fetch = N statements, no client lib) ----
@@ -482,7 +483,7 @@ export default {
         headers: {
           "Content-Type": obj.httpMetadata?.contentType || "application/octet-stream",
           // manifests change (drafts get written); images are immutable per lead
-          "Cache-Control": key.endsWith(".json") ? "no-store" : /\/(?:preview|thumb)-[a-f0-9]{32}\.webp$/.test(key)
+          "Cache-Control": key.endsWith(".json") || key.startsWith("campaign/") ? "no-store" : /\/(?:preview|thumb)-[a-f0-9]{32}\.webp$/.test(key)
             ? "public, max-age=31536000, immutable" : "public, max-age=86400",
         },
       });
@@ -507,6 +508,9 @@ export default {
         if (path === "/api/state") response = json(await state(env));
         if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env));
         if (path === "/api/campaign" && req.method === "GET") response = json(await campaignList(env, sql));
+        if (req.method === "POST" && path === "/api/campaign/queue") response = json(await campaignQueue(env, await req.json(), sql));
+        if (req.method === "POST" && path === "/api/campaign/context") response = json(await campaignContext(env, await req.json(), sql));
+        if (req.method === "POST" && path === "/api/campaign/research/save") response = json(await saveResearch(env, await req.json(), sql));
         if (path === "/api/campaign/act" && req.method === "POST")
           response = json(await campaignAct(env, await req.json(), sql, { dispatch: workflow => dispatchWorkflow(env, workflow) }));
         if (path === "/api/replies/check" && req.method === "GET") response = json(await replyCheckStatus(env));

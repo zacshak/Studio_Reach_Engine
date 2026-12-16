@@ -1,0 +1,50 @@
+#Campaign Mail - 1   (studio has a named game or project and a small team)
+
+Subject: who's doing the programming on <game or project name>?
+
+Hey <founder first name, or studio name>,
+
+Are you doing all the programming on <game or project name> yourself? saw <one fact from the research that shows the team is small, e.g. it's a two-person studio, or the site lists one developer>
+
+<what that means for them, as a question, 1 sentence, e.g. how are you splitting gameplay and everything else?>
+
+asking cause I'm a gameplay programmer, 4 yrs in Unreal C++ and Unity C#. did the combat and enemy ai on Son of Thanjai recently
+
+happy to send my portfolio over, no call needed. should i send it to you or someone on your team ?
+
+Best
+Meshak
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+
+#Campaign Mail - 2   (conversation opener, no pitch)
+
+Subject: question about <game, project or studio name>
+
+hey <founder first name, or studio name>,
+
+<one specific choice the studio made, taken from the research or their last 30 days: the kind of game, the platform, who it's for, how big they're going, how they're releasing. said plainly, 1 sentence, no praise and no critique>. was that the plan from the start or did you land there along the way?
+
+asking cause <the honest reason you're curious, what that choice means for the studio or its players, phrased as a real question anyone on the team could answer, 1 sentence>
+
+meshak
+
+ps. i'm a gameplay programmer, came across <studio name> while looking at studios that started up this year. <game or project name, or the thing they're making> stuck with me.
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+
+#Campaign Mail - 3   (new studio with nothing announced yet)
+
+Subject: what's <studio name> building first?
+
+Hey <founder first name, or studio name>,
+
+what's <studio name> building first? saw the studio got set up this year and <one specific thing their site says about what they plan to make, plain, no praise>
+
+are you building it in house or still putting the team together?
+
+asking cause I'm a gameplay programmer, 4 yrs in Unreal C++ and Unity C#. did the combat and enemy ai on Son of Thanjai, and i'd like to be on something from the start
+
+Happy to send my portfolio over. should i send it to you or someone on your team?
+
+meshak

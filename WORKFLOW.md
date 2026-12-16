@@ -383,7 +383,17 @@ A lead has its own mail state in `mail_status` and never enters `scrape_tracker`
   address. Failed ones are dropped and the lead goes on with the rest: To is the first valid
   address in research order, Cc is at most one other valid address of type Company,
   Personal/named or Careers. With no valid address the lead returns to `New` with `email_issue`.
-- **Draft**: `POST /api/campaign/act {action:'save_draft', strategy, id, subject, body}`.
+- **Research, then draft** (agent, through the MCP tools `list_campaign_queue`,
+  `get_campaign_context`, `save_campaign_research`, `save_campaign_draft`; rules in webapp
+  `campaign-work.js`). The agent researches what the studio did in the last 30 days and saves
+  it: the findings are appended to the studio's write-up as a dated "Recent activity" section,
+  with a verdict (`ok`, `no_recent_activity`, `do_not_send`) and the templates the studio fits.
+  The server then chooses the template: the least used one the studio fits, and none above
+  40% of drafts while another fits. A draft is refused without research from the last 7 days.
+  `do_not_send` and "no recent activity" (until a generic template 4 exists) leave the lead in
+  Accepted for the owner. The Accepted view has no draft button for campaign leads.
+- **Templates**: R2 key `campaign_mails.txt` (repo copy `Mail_Sender/campaign_mail_templates.txt`),
+  one `#Campaign Mail - N   (when it fits)` block per template. Edit and upload; no redeploy.
 - **Approve** (Mail view, Campaign side) moves `Drafted -> Scheduled`.
 - **Send**: the send run (`mailer.py`) sends the Steam mails first, then campaign mails with
   the room left in the same 24h account caps (both are counted in `mail_send_log`). A sent
