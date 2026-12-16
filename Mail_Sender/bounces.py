@@ -215,6 +215,24 @@ def process(user, password, *, since=None, apply=True, log=print, account=None):
             matches = [(a, raw, scrape) for a, raw, scrape in sent
                        if pipeline.normalize_email(raw).casefold() == address.casefold()]
             reason = f"bounced {status} {diagnostic}".strip()[:300]
+            try:
+                import campaign
+                leads = campaign.apply_bounce(address, reason, apply=apply)
+            except Exception as exc:
+                stats["errors"] += 1
+                leads = []
+                log(f"  WARN campaign bounce for {address} not applied: {exc}")
+                pipeline.reconnect()
+            if leads:
+                stats["campaign"] = stats.get("campaign", 0) + len(leads)
+                log(f"  BOUNCE campaign {', '.join(leads)} {address}")
+            if not matches and leads:
+                if apply:
+                    pipeline.cache_email_verification(address, {
+                        "email": address, "result": "invalid", "reason": reason, "source": "bounce"})
+                    pipeline.record_bounce(key, recipient=address, appids=[], outcome="campaign",
+                                           detail=f"{', '.join(leads)}: {reason}")
+                continue
             if not matches:
                 stats["unmatched"] += 1
                 log(f"  bounce for {address} matches no Sent game")

@@ -1,0 +1,499 @@
+"""Research campaign outreach: studios found by research (table research_campaign), not Steam games.
+
+A campaign lead moves through the same states as a game, kept on its own row:
+
+    New -> Verifying -> Accepted -> Drafted -> Scheduled -> Sending -> Sent   (or Bounced)
+
+  verify   Every address of a Verifying lead is checked (cache, own SMTP check, then the
+           paid verifier), one by one. Addresses that fail are dropped; the lead goes on
+           with the ones that passed. To = the first valid address in research order,
+           Cc = at most one other valid address of an allowed type. No valid address:
+           the lead returns to New with email_issue set.
+  send     Runs after the Steam send in the same job, so Steam mails go first and campaign
+           mails use the room left in the shared 24h account caps (both are counted in
+           mail_send_log). Each sent mail is registered in direct_outreach, which is what
+           the reply scan follows, so replies appear in the Replies view.
+  bounces  A dead To address marks the lead Bounced. A dead Cc address is only noted.
+
+    python Mail_Sender/campaign.py --verify
+    python Mail_Sender/campaign.py --send [--dry-run] [--limit N]
+    python Mail_Sender/campaign.py --resolve-sending STRATEGY ID sent|retry
+"""
+import json
+import os
+import random
+import smtplib
+import sys
+import time
+import traceback
+import uuid
+from contextlib import closing, suppress
+from email.utils import make_msgid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "Claude_Lead_Discovery_Engine"))
+sys.path.insert(0, os.path.join(ROOT, "Leads_Reviewer"))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+import pipeline  # noqa: E402
+
+# A Cc must be an address a pitch belongs in. Support inboxes open tickets, and a pitch
+# to a legal or press address reads as a blast.
+CC_TYPES = ("Company", "Personal/named", "Careers")
+
+LEAD_SCHEMA = """CREATE TABLE IF NOT EXISTS research_campaign (
+  strategy TEXT NOT NULL, id INTEGER NOT NULL, studio TEXT NOT NULL, best_email TEXT, email_type TEXT,
+  emails_found INTEGER, website TEXT, what_they_make TEXT, platforms TEXT, state TEXT, registered TEXT,
+  registered_date TEXT, steam_game TEXT, linkedin TEXT, founders TEXT, status TEXT, flags TEXT,
+  details_key TEXT, details_url TEXT, PRIMARY KEY (strategy, id))"""
+EMAIL_SCHEMA = """CREATE TABLE IF NOT EXISTS research_campaign_email (
+  strategy TEXT NOT NULL, id INTEGER NOT NULL, position INTEGER NOT NULL, email TEXT NOT NULL,
+  email_type TEXT, found_at TEXT, PRIMARY KEY (strategy, id, email))"""
+# Columns added after the first import. Order here is the order they are added in.
+LEAD_COLUMNS = (
+    ("tracker_match", "TEXT"),          # this studio is already in the Steam tracker (why)
+    ("mail_status", "TEXT NOT NULL DEFAULT 'New'"),
+    ("to_email", "TEXT"), ("cc_email", "TEXT"),
+    ("email_issue", "TEXT"),            # why the lead has no usable address, or which were dropped
+    ("mail_subject", "TEXT"), ("mail_body", "TEXT"),
+    ("sender", "TEXT"), ("message_id", "TEXT"), ("send_token", "TEXT"), ("send_started_at", "TEXT"),
+    ("sent_at", "TEXT"),
+    ("direct_id", "INTEGER"),           # direct_outreach.id of the sent mail (reply tracking)
+    ("status_at", "TEXT"),
+)
+EMAIL_COLUMNS = (("verify_result", "TEXT"), ("verify_reason", "TEXT"), ("verified_at", "TEXT"))
+
+_ready = None   # the store whose schema was checked
+
+
+def ensure_schema():
+    global _ready
+    store = (pipeline.TURSO_URL, pipeline.DB_PATH)
+    if _ready == store:
+        return
+    pipeline._ensure()
+    with closing(pipeline._rw()) as conn:
+        conn.execute(LEAD_SCHEMA)
+        conn.execute(EMAIL_SCHEMA)
+        for table, columns in (("research_campaign", LEAD_COLUMNS), ("research_campaign_email", EMAIL_COLUMNS)):
+            have = {c[1] for c in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            for name, kind in columns:
+                if name not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        conn.commit()
+    _ready = store
+
+
+def campaign_label(strategy):
+    """'strategy18' -> 'Strategy 18' (the campaign name shown in the Replies view)."""
+    text = str(strategy)
+    head = text.rstrip("0123456789")
+    return f"{head.capitalize()} {text[len(head):]}".strip() if head != text else text
+
+
+# -- verification ---------------------------------------------------------------
+def choose_recipients(addresses):
+    """(to, cc) from [(email, type, result)] in research order. Only 'valid' addresses are
+    used. To is the first one. Cc is the first other one of an allowed type, or None."""
+    valid = [(email, kind) for email, kind, result in addresses if result == "valid"]
+    if not valid:
+        return None, None
+    to = valid[0][0]
+    cc = next((email for email, kind in valid[1:]
+               if kind in CC_TYPES and email.casefold() != to.casefold()), None)
+    return to, cc
+
+
+def verifying_leads():
+    ensure_schema()
+    with closing(pipeline._ro()) as conn:
+        return [(r[0], int(r[1]), r[2]) for r in conn.execute(
+            "SELECT strategy, id, studio FROM research_campaign WHERE mail_status='Verifying' "
+            "ORDER BY strategy, id").fetchall()]
+
+
+def lead_addresses(strategy, lead_id):
+    with closing(pipeline._ro()) as conn:
+        return [(r[0], r[1]) for r in conn.execute(
+            "SELECT email, email_type FROM research_campaign_email WHERE strategy=? AND id=? "
+            "ORDER BY position", (strategy, int(lead_id))).fetchall()]
+
+
+def _check(verifier, email, verify_one):
+    """'valid' / 'invalid' / 'unknown' and the reason, for one address."""
+    if not pipeline.normalize_email(email):
+        return "invalid", "not an email address"
+    result, _cached = verify_one(verifier, email)
+    verdict = str(result.get("result", "")).lower() if isinstance(result, dict) else ""
+    reason = (result.get("reason", "") if isinstance(result, dict) else "") or ""
+    return (verdict if verdict in ("valid", "invalid") else "unknown"), str(reason)[:200]
+
+
+def verify_lead(strategy, lead_id, verifier, verify_one):
+    """Check every address of one Verifying lead and move it on. Returns the outcome name."""
+    checked = []
+    for email, kind in lead_addresses(strategy, lead_id):
+        result, reason = _check(verifier, email, verify_one)
+        checked.append((email, kind, result, reason))
+        print(f"  {strategy}:{lead_id} {email}: {result} ({reason})")
+    to, cc = choose_recipients([(e, k, r) for e, k, r, _ in checked])
+    dropped = [f"{e} ({r}: {why})" if why else f"{e} ({r})" for e, _k, r, why in checked if r != "valid"]
+    if to:
+        status, outcome = "Accepted", "accepted"
+        issue = ("Dropped: " + "; ".join(dropped))[:500] if dropped else None
+    else:
+        status = "New"
+        outcome = "unverified" if any(r == "unknown" for _e, _k, r, _w in checked) else "no_mail"
+        issue = (("Could not verify: " if outcome == "unverified" else "No working address: ")
+                 + ("; ".join(dropped) or "no address on record"))[:500]
+    with closing(pipeline._rw()) as conn:
+        for email, _kind, result, reason in checked:
+            conn.execute("UPDATE research_campaign_email SET verify_result=?, verify_reason=?, "
+                         "verified_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? AND email=?",
+                         (result, reason, strategy, int(lead_id), email))
+        moved = conn.execute(
+            "UPDATE research_campaign SET mail_status=?, to_email=?, cc_email=?, email_issue=?, "
+            "status_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? AND mail_status='Verifying' RETURNING id",
+            (status, to, cc, issue, strategy, int(lead_id))).fetchone()
+        conn.commit()
+    return outcome if moved else "skipped"
+
+
+def verify(verifier=None, verify_one=None):
+    leads = verifying_leads()
+    print(f"{len(leads)} campaign lead(s) waiting in Verifying")
+    stats = dict(accepted=0, no_mail=0, unverified=0, skipped=0, errors=0)
+    if not leads:
+        return stats
+    if verify_one is None:
+        import verify_accepted
+        verify_one = verify_accepted._verify
+    if verifier is None:
+        from Email_Verifier import EmailVerifier
+        verifier = EmailVerifier.from_env()
+    budget = float(os.environ.get("VERIFY_TIME_BUDGET_SECONDS", "0") or 0)
+    started, seen = time.monotonic(), set()
+    while leads:
+        for strategy, lead_id, studio in leads:
+            if budget and time.monotonic() - started > budget:
+                print("Run time budget reached; remaining leads stay Verifying for the next run.")
+                return stats
+            seen.add((strategy, lead_id))
+            try:
+                outcome = verify_lead(strategy, lead_id, verifier, verify_one)
+            except Exception:
+                traceback.print_exc()
+                pipeline.reconnect()
+                outcome = "errors"
+            stats[outcome] += 1
+            print(f"{outcome.upper()} {strategy}:{lead_id} {studio}")
+        leads = [lead for lead in verifying_leads() if (lead[0], lead[1]) not in seen]
+    return stats
+
+
+# -- sending --------------------------------------------------------------------
+def scheduled_leads():
+    """Approved campaign mails, oldest approval first."""
+    ensure_schema()
+    with closing(pipeline._ro()) as conn:
+        return [dict(strategy=r[0], id=int(r[1]), studio=r[2], to=r[3], cc=r[4], subject=r[5], body=r[6])
+                for r in conn.execute(
+                    "SELECT strategy, id, studio, to_email, cc_email, mail_subject, mail_body "
+                    "FROM research_campaign WHERE mail_status='Scheduled' "
+                    "ORDER BY status_at, strategy, id").fetchall()]
+
+
+def sending_now():
+    """{sender: campaign mails it is sending right now} (counted against its cap)."""
+    ensure_schema()
+    with closing(pipeline._ro()) as conn:
+        return {r[0]: int(r[1]) for r in conn.execute(
+            "SELECT sender, count(*) FROM research_campaign WHERE mail_status='Sending' "
+            "AND sender IS NOT NULL GROUP BY sender").fetchall()}
+
+
+def sent_counts():
+    """Mails per account in the last 24h, Steam and campaign together."""
+    counts = dict(pipeline.sent_last_24h())
+    for sender, n in sending_now().items():
+        counts[sender] = counts.get(sender, 0) + n
+    return counts
+
+
+def claim(lead, *, token, message_id, sender):
+    with closing(pipeline._rw()) as conn:
+        row = conn.execute(
+            "UPDATE research_campaign SET mail_status='Sending', send_token=?, message_id=?, sender=?, "
+            "send_started_at=CURRENT_TIMESTAMP, status_at=CURRENT_TIMESTAMP "
+            "WHERE strategy=? AND id=? AND mail_status='Scheduled' AND to_email=? "
+            "AND coalesce(cc_email,'')=? RETURNING id",
+            (token, message_id, sender, lead["strategy"], lead["id"], lead["to"], lead["cc"] or "")).fetchone()
+        conn.commit()
+    return row is not None
+
+
+def release(lead, status, *, token=None):
+    """A claim that was definitely not sent goes back to Scheduled or Drafted."""
+    if status not in ("Scheduled", "Drafted"):
+        raise ValueError("Sending can only be reset to Scheduled or Drafted")
+    with closing(pipeline._rw()) as conn:
+        conn.execute(
+            "UPDATE research_campaign SET mail_status=?, send_token=NULL, sender=NULL, message_id=NULL, "
+            "send_started_at=NULL, status_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? "
+            "AND mail_status='Sending'" + (" AND send_token=?" if token else ""),
+            (status, lead["strategy"], lead["id"]) + ((token,) if token else ()))
+        conn.commit()
+
+
+def set_message_id(lead, message_id, *, token):
+    with closing(pipeline._rw()) as conn:
+        conn.execute("UPDATE research_campaign SET message_id=? WHERE strategy=? AND id=? AND send_token=?",
+                     (message_id, lead["strategy"], lead["id"], token))
+        conn.commit()
+
+
+def mark_sent(strategy, lead_id, *, token=None):
+    """Sending -> Sent. Registers the mail for reply tracking and counts it against the
+    sending account's 24h cap. Safe to repeat."""
+    ensure_schema()
+    with closing(pipeline._rw()) as conn:
+        row = conn.execute(
+            "UPDATE research_campaign SET mail_status='Sent', sent_at=COALESCE(sent_at,CURRENT_TIMESTAMP), "
+            "status_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? AND mail_status='Sending'"
+            + (" AND send_token=?" if token else "") +
+            " RETURNING studio, to_email, sender, message_id, mail_subject, sent_at, cc_email",
+            (strategy, int(lead_id)) + ((token,) if token else ())).fetchone()
+        conn.commit()
+        if row is None:
+            current = conn.execute("SELECT mail_status FROM research_campaign WHERE strategy=? AND id=?",
+                                   (strategy, int(lead_id))).fetchone()
+            if not current or current[0] != "Sent":
+                raise RuntimeError(f"cannot mark {strategy}:{lead_id} Sent from "
+                                   f"{current[0] if current else 'missing'}")
+            return
+    studio, to, sender, message_id, subject, sent_at, cc = row
+    key = pipeline.add_direct_outreach(
+        campaign_label(strategy), studio, to, sender, message_id, sent_at, subject=subject,
+        note=f"cc {cc}" if cc else None)
+    with closing(pipeline._rw()) as conn:
+        conn.execute("UPDATE research_campaign SET direct_id=? WHERE strategy=? AND id=?",
+                     (-key, strategy, int(lead_id)))
+        # the conversation key (negative) stands in for the appid of a Steam mail
+        conn.execute("INSERT INTO mail_send_log (appid, sender) VALUES (?, ?)", (key, sender))
+        conn.commit()
+
+
+def _persist(operation, *args, **kwargs):
+    for attempt in range(4):
+        try:
+            operation(*args, **kwargs)
+            return True
+        except Exception as exc:
+            if not pipeline.retryable_db_error(exc) or attempt == 3:
+                print(f"WARN campaign delivery state write failed: {exc}")
+                return False
+            pipeline.reconnect()
+            time.sleep(2 ** attempt)
+
+
+def deliver(lead, account, mailer):
+    """Send one claimed-on-the-spot campaign mail. Returns an outcome name:
+    sent / skipped / rejected / deferred / halted / uncertain / accepted_unrecorded."""
+    name = f"{lead['strategy']}:{lead['id']}"
+    token = uuid.uuid4().hex
+    message_id = make_msgid(idstring=f"sre.c{lead['id']}", domain=account.email.rsplit("@", 1)[-1])
+    if not claim(lead, token=token, message_id=message_id, sender=account.email):
+        print(f"SKIP {name}: state or recipients changed before the send claim")
+        return "skipped"
+    try:
+        if account.gmail:
+            result = mailer._send_gmail(account, lead["to"], lead["subject"], lead["body"],
+                                        message_id=message_id, cc=lead["cc"])
+            real_id = (result or {}).get("messageId")
+            if real_id and real_id != message_id:
+                _persist(set_message_id, lead, real_id, token=token)
+        else:
+            extra = dict(smtp=account.smtp, name=account.name)
+            if account.oauth:
+                extra["login"] = account.smtp_login
+            mailer._send(account.email, account.password, lead["to"], lead["subject"], lead["body"],
+                         message_id=message_id, cc=lead["cc"], **extra)
+    except (mailer.MailNotSubmittedError, smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused,
+            smtplib.SMTPNotSupportedError, ValueError, TypeError, UnicodeError) as exc:
+        cause = exc.__cause__ if isinstance(exc, mailer.MailNotSubmittedError) and exc.__cause__ else exc
+        if isinstance(cause, (KeyboardInterrupt, SystemExit)):
+            _persist(release, lead, "Scheduled", token=token)
+            raise KeyboardInterrupt from cause
+        codes = ([code for code, _ in cause.recipients.values()]
+                 if isinstance(cause, smtplib.SMTPRecipientsRefused) else [getattr(cause, "smtp_code", 0)])
+        setup = isinstance(exc, mailer.MailNotSubmittedError)
+        draft = isinstance(cause, (ValueError, TypeError, UnicodeError))
+        account_failure = isinstance(cause, (
+            smtplib.SMTPAuthenticationError, smtplib.SMTPHeloError, smtplib.SMTPSenderRefused,
+            mailer.gmail_api.GmailAuthError)) or (setup and isinstance(cause, smtplib.SMTPNotSupportedError))
+        temporary = any(400 <= code < 500 for code in codes) or (setup and not draft and not account_failure)
+        target = "Scheduled" if temporary or account_failure else "Drafted"
+        if not _persist(release, lead, target, token=token):
+            print(f"UNRECORDED {name}: the mail was not accepted. Check its state.")
+            return "uncertain"
+        print(f"REJECTED {name}: {account.email} [{account.backend}]: {cause}. Returned to {target}.")
+        return "halted" if account_failure else "deferred" if temporary else "rejected"
+    except BaseException as exc:
+        print(f"UNCERTAIN {name}: {account.email}: no acceptance or rejection could be established: "
+              f"{exc}. Left Sending, Message-ID {message_id}.")
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        return "uncertain"
+    if not _persist(mark_sent, lead["strategy"], lead["id"], token=token):
+        print(f"ACCEPTED {name}: the mail was accepted with Message-ID {message_id}. "
+              "Its Sent state is unconfirmed. Do not resend.")
+        return "accepted_unrecorded"
+    print(f"  sent {name} {lead['studio']} -> {lead['to']}"
+          f"{' cc ' + lead['cc'] if lead['cc'] else ''} from {account.email} | {lead['subject']!r}")
+    return "sent"
+
+
+def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, mailer=None,
+         sleep=time.sleep):
+    """Send approved campaign mails with the room the Steam send left in the account caps."""
+    if mailer is None:
+        import mailer
+    stats = dict(sent=0, skipped=0, rejected=0, deferred=0, uncertain=0, accepted_unrecorded=0)
+    leads = scheduled_leads()
+    stuck = sum(sending_now().values())
+    if stuck:
+        print(f"{stuck} campaign mail(s) are in Sending from an earlier run and need resolving "
+              "(--resolve-sending).")
+        stats["uncertain"] += stuck
+    print(f"campaign scheduled: {len(leads)}{' (DRY RUN)' if dry_run else ''}")
+    if not leads or limit == 0:
+        return stats
+    senders, _mailboxes = mailer.load_accounts(record=False)
+    if not senders:
+        print("No sending account is ready; campaign mails stay Scheduled.")
+        return stats
+    attempted = wait_first
+    for lead in leads:
+        if limit is not None and stats["sent"] >= limit:
+            break
+        if not pipeline.normalize_email(lead["to"]) or not (lead["subject"] or "").strip() \
+                or not (lead["body"] or "").strip():
+            print(f"SKIP {lead['strategy']}:{lead['id']}: no recipient or empty draft -> back to Accepted")
+            if not dry_run:
+                with closing(pipeline._rw()) as conn:
+                    conn.execute("UPDATE research_campaign SET mail_status='Accepted', status_at=CURRENT_TIMESTAMP "
+                                 "WHERE strategy=? AND id=? AND mail_status='Scheduled'",
+                                 (lead["strategy"], lead["id"]))
+                    conn.commit()
+            stats["rejected"] += 1
+            continue
+        if dry_run:
+            print(f"  [dry] {lead['strategy']}:{lead['id']} -> {lead['to']} cc {lead['cc']} | {lead['subject']!r}")
+            stats["sent"] += 1
+            continue
+        if time.monotonic() + 120 >= deadline:
+            print("Runner time budget reached. Remaining campaign mails stay Scheduled.")
+            break
+        account = mailer._pick_sender(senders, sent_counts())
+        if account is None:
+            print("All sending accounts reached their 24h caps. Remaining campaign mails stay Scheduled.")
+            break
+        if attempted:
+            gap = random.randint(mailer.MIN_GAP, mailer.MAX_GAP)
+            if time.monotonic() + gap + 120 >= deadline:
+                break
+            print(f"    waiting {gap}s before next…")
+            sleep(gap)
+        attempted = True
+        outcome = deliver(lead, account, mailer)
+        stats[outcome if outcome in stats else "deferred"] += 1
+        if outcome == "halted":
+            with suppress(Exception):
+                pipeline.set_sender_status(account.email, "login or sender rejected by SMTP")
+            senders = [a for a in senders if a is not account]
+            if not senders:
+                print("No sending account left for this run. Remaining campaign mails stay Scheduled.")
+                break
+        if outcome == "uncertain":
+            break
+    return stats
+
+
+def resolve_sending(strategy, lead_id, outcome):
+    """Operator resolution for a campaign mail left in Sending."""
+    ensure_schema()
+    if outcome == "sent":
+        mark_sent(strategy, int(lead_id))
+    elif outcome == "retry":
+        release(dict(strategy=strategy, id=int(lead_id)), "Scheduled")
+    else:
+        sys.exit("resolution must be 'sent' or 'retry'")
+    print(f"resolved {strategy}:{lead_id}: {'Sent' if outcome == 'sent' else 'Scheduled for retry'}")
+
+
+# -- bounces --------------------------------------------------------------------
+def apply_bounce(address, reason, *, apply=True):
+    """A dead address bounced. Mark campaign leads that were sent to it. Returns the list
+    of 'strategy:id' it touched (To: lead becomes Bounced; Cc: noted on the lead)."""
+    ensure_schema()
+    key = address.strip().casefold()
+    if not key:
+        return []
+    with closing(pipeline._rw()) as conn:
+        rows = conn.execute(
+            "SELECT strategy, id, lower(to_email)=?, email_issue FROM research_campaign "
+            "WHERE mail_status IN ('Sent','Bounced') AND (lower(to_email)=? OR lower(cc_email)=?)",
+            (key, key, key)).fetchall()
+        touched = []
+        for strategy, lead_id, is_to, issue in rows:
+            touched.append(f"{strategy}:{lead_id}")
+            if not apply:
+                continue
+            note = f"{'Bounced' if is_to else 'Cc bounced'}: {address} ({reason})"[:300]
+            merged = note if not issue or note in issue else f"{issue}; {note}"[:500]
+            conn.execute(
+                "UPDATE research_campaign SET email_issue=?, mail_status=CASE WHEN ? THEN 'Bounced' "
+                "ELSE mail_status END, status_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=?",
+                (merged, 1 if is_to else 0, strategy, int(lead_id)))
+            conn.execute("UPDATE research_campaign_email SET verify_result='invalid', verify_reason=?, "
+                         "verified_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? AND lower(email)=?",
+                         (str(reason)[:200], strategy, int(lead_id), key))
+        if apply:
+            conn.commit()
+    return touched
+
+
+def _summary(title, stats):
+    print("done: " + json.dumps(stats), flush=True)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(f"### {title}\n\n| Outcome | Count |\n| --- | ---: |\n")
+            for name, count in stats.items():
+                out.write(f"| {name} | {count} |\n")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if "--verify" in args:
+        result = verify()
+        _summary("Verify campaign leads", result)
+        raise SystemExit(1 if result["errors"] else 0)
+    if "--resolve-sending" in args:
+        i = args.index("--resolve-sending")
+        if len(args) <= i + 3:
+            sys.exit("usage: --resolve-sending STRATEGY ID sent|retry")
+        resolve_sending(args[i + 1], int(args[i + 2]), args[i + 3].lower())
+        raise SystemExit(0)
+    if "--send" in args:
+        import mailer as _mailer
+        _mailer._load_env()
+        budget = float(os.environ.get("SEND_TIME_BUDGET_SECONDS", "0") or 0)
+        result = send(dry_run="--dry-run" in args,
+                      limit=int(args[args.index("--limit") + 1]) if "--limit" in args else None,
+                      deadline=time.monotonic() + budget if budget else float("inf"),
+                      wait_first="--after-steam" in args)
+        _summary("Send campaign mails", result)
+        raise SystemExit(1 if result["uncertain"] or result["accepted_unrecorded"] else 0)
+    sys.exit(__doc__)

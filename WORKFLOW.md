@@ -367,6 +367,31 @@ follow_up_after?, reviewed_through?}` or `{reviews: [...]}` (at most 200, one pe
 again replaces the game's review. A game with no conversation is reported in `missing` and
 not stored. The table is created on demand (webapp `reviews.js`) and by the Python schema setup.
 
+### Research campaign outreach (`research_campaign`)
+Studios found by research (not Steam discovery) live in `research_campaign`, one row per
+studio, with every address found for it in `research_campaign_email`. `strategy` names the
+research batch. Each studio's write-up is a markdown file in R2 under `campaign/<strategy>/`.
+
+A lead has its own mail state in `mail_status` and never enters `scrape_tracker`:
+
+`New -> Verifying -> Accepted -> Drafted -> Scheduled -> Sending -> Sent` (or `Bounced`, `Rejected`)
+
+- **Accept** (Campaign view) moves `New -> Verifying` and starts `verify.yml`. A studio that is
+  already in the Steam tracker (`tracker_match`, or the "Already in tracker" flag) is held and
+  must be accepted on its own from its side panel.
+- **Verify** (`Mail_Sender/campaign.py --verify`, second step of `verify.yml`) checks every
+  address. Failed ones are dropped and the lead goes on with the rest: To is the first valid
+  address in research order, Cc is at most one other valid address of type Company,
+  Personal/named or Careers. With no valid address the lead returns to `New` with `email_issue`.
+- **Draft**: `POST /api/campaign/act {action:'save_draft', strategy, id, subject, body}`.
+- **Approve** (Mail view, Campaign side) moves `Drafted -> Scheduled`.
+- **Send**: the send run (`mailer.py`) sends the Steam mails first, then campaign mails with
+  the room left in the same 24h account caps (both are counted in `mail_send_log`). A sent
+  campaign mail is registered in `direct_outreach`, so the reply scan follows it and replies
+  appear in the Replies view. `campaign.py --resolve-sending STRATEGY ID sent|retry` settles a
+  mail left in `Sending`.
+- **Bounces**: a dead To address marks the lead `Bounced`; a dead Cc address is noted on it.
+
 ### Direct outreach (`direct_outreach`)
 Mails sent by hand, outside the SRE send run, to studios that are not leads (e.g. a careers
 inbox) are tracked here so their replies still reach the Replies view. One row per mail:

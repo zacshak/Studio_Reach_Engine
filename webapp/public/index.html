@@ -129,6 +129,34 @@
   .pill.ok { background: #064e3b; color: #a7f3d0; white-space: nowrap; }
   .pill.check { background: #3b2f0b; color: #fde68a; white-space: nowrap; }
   .pill.flag { background: #4a1d1d; color: #fecaca; display: inline-block; margin: 0 .2rem .2rem 0; white-space: nowrap; }
+  .ctable td.pick, .ctable th.pick { width: 1.6rem; padding-right: 0; cursor: default; }
+  .cbar button, .cstage button, .ccard .acts button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36;
+    border-radius: 8px; padding: .4rem .7rem; cursor: pointer; font: inherit; font-size: .88rem; }
+  .cbar button:hover:not(:disabled), .cstage button:hover:not(:disabled), .ccard .acts button:hover:not(:disabled) { border-color: #3b82f6; }
+  .cbar button:disabled, .cstage button:disabled, .ccard .acts button:disabled { opacity: .5; cursor: not-allowed; }
+  .cbar button.go, .cstage button.go, .ccard .acts button.go { background: #14532d; border-color: #166534; color: #bbf7d0; }
+  .pill.st-New { background: #262b36; color: #c9d1dc; }
+  .pill.st-Verifying, .pill.st-Sending { background: #3b2f0b; color: #fde68a; }
+  .pill.st-Accepted, .pill.st-Drafted { background: #1e3a8a; color: #bfdbfe; }
+  .pill.st-Scheduled { background: #3730a3; color: #c7d2fe; }
+  .pill.st-Sent, .pill.st-Replied { background: #064e3b; color: #a7f3d0; }
+  .pill.st-Bounced, .pill.st-Rejected { background: #4a1d1d; color: #fecaca; }
+  .pill.held { background: #4a2a06; color: #fde68a; white-space: nowrap; }
+  #kindbar { display: flex; gap: .4rem; margin-bottom: .7rem; }
+  #kindbar:empty { display: none; }
+  #kindbar button { background: none; border: 1px solid #262b36; color: #9aa4b2; padding: .3rem .8rem;
+    border-radius: 999px; cursor: pointer; font: inherit; font-size: .88rem; }
+  #kindbar button.on { background: #1b2330; color: #fff; border-color: #3b82f6; }
+  .ccard { background: #161b26; border: 1px solid #262b36; border-radius: 10px; padding: .8rem 1rem; margin-bottom: .7rem; }
+  .ccard h3 { margin: 0 0 .2rem; font-size: 1.05rem; }
+  .ccard h3 a { cursor: pointer; }
+  .ccard .to { color: #34d399; font-size: .85rem; margin: .3rem 0; overflow-wrap: anywhere; }
+  .ccard .note { color: #fde68a; font-size: .82rem; margin: .3rem 0; overflow-wrap: anywhere; }
+  .ccard .subj { font-weight: 600; margin-top: .5rem; }
+  .ccard .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; margin-top: .3rem; font-size: .92rem; }
+  .ccard .acts { display: flex; gap: .5rem; justify-content: flex-end; margin-top: .6rem; flex-wrap: wrap; }
+  .cstage { border: 1px solid #262b36; border-radius: 10px; padding: .6rem .8rem; margin: .6rem 0 .2rem; background: #161b26; font-size: .9rem; }
+  .cstage .acts { display: flex; gap: .5rem; margin-top: .5rem; flex-wrap: wrap; }
   #cpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 100vw); z-index: 5; background: #0e1117;
     border-left: 1px solid #262b36; box-shadow: -12px 0 32px #000a; display: flex; flex-direction: column; }
   #cpanel[hidden] { display: none; }
@@ -137,7 +165,7 @@
   #cpanel .phead button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36; border-radius: 8px;
     padding: .3rem .65rem; cursor: pointer; font: inherit; }
   #cpanel .phead button:hover { border-color: #3b82f6; }
-  #cpanel .pbody { overflow-y: auto; padding: .4rem 1.1rem 2rem; line-height: 1.5; overflow-wrap: anywhere; }
+  #cpanel .pbody { overflow-y: auto; padding: .4rem 1.1rem 2rem; line-height: 1.5; overflow-wrap: anywhere; flex: 1; }
   .md h1 { font-size: 1.35rem; margin: .8rem 0 .3rem; }
   .md h2 { font-size: 1rem; margin: 1.3rem 0 .4rem; color: #9aa4b2; text-transform: uppercase; letter-spacing: .04em; }
   .md h3 { font-size: .95rem; margin: 1rem 0 .3rem; }
@@ -240,6 +268,7 @@
   <div id="banner" class="banner" hidden>
     <span id="bannerText"></span><button id="retryWrites" onclick="retryFailed()">Retry</button>
   </div>
+  <div id="kindbar"></div>
   <div id="view"></div>
 </main>
 <aside id="cpanel" hidden aria-label="Lead details">
@@ -248,7 +277,7 @@
     <button onclick="campStep(1)" aria-label="Next lead">→</button>
     <a id="cpanelLink" target="_blank" rel="noopener">Open file ↗</a>
     <button onclick="closeCamp()" aria-label="Close details">✕</button></div>
-  <div class="pbody md" id="cpanelBody"></div>
+  <div class="pbody"><div id="cpanelStage"></div><div class="md" id="cpanelBody"></div></div>
 </aside>
 <div id="toast" role="alert" aria-live="assertive"></div>
 <dialog id="verifyDialog" aria-labelledby="verifyTitle">
@@ -585,12 +614,14 @@ function render() {
     b.classList.toggle("on", t === tab);
     const count = b.querySelector("b");
     // Replies tab: unread replies only, so a new reply stands out
-    if (count) count.textContent = t === "campaign" ? (C ? C.length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length;
+    if (count) count.textContent = t === "campaign" ? (C ? C.length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
   });
   const view = $("#view");
   view.className = tab === "campaign" ? "wide" : "";
-  if (tab !== "campaign" && campOpen) closeCamp();
+  if (tab !== "campaign" && !campMode() && campOpen) closeCamp();
+  paintKindBar();
   if (tab === "campaign") { renderCampaign(view); return; }
+  if (campMode()) { renderCampStage(view); return; }
   if (tab === "home") { renderHome(view); return; }
   if (tab === "replies") { renderReplies(view); return; }
   const list = Q[tab];
@@ -709,7 +740,7 @@ function renderHome(view) {
       : `<div class="tile"><b>${c[key] ?? 0}</b><span>${label}</span></div>`).join("")).join("");
   const controls = (S.pendingDrafts ? ghaBtn("✍️ Draft accepted mails", "draft") : "") +
     (S.scheduled ? ghaBtn("📨 Send scheduled mails", "send") : "");
-  paint(view, `${controls ? `<div class="bulk top">${controls}</div>` : ""}<div class="home">${tiles}</div>${sendersPanel()}`);
+  paint(view, `${controls ? `<div class="bulk top">${controls}</div>` : ""}<div class="home">${tiles}${campTiles()}</div>${sendersPanel()}`);
   view.querySelectorAll('.bulk.top button').forEach(button => {
     button.disabled = bulkBusy || button.hasAttribute('data-unavailable') || writeBusy || pendingCards.size > 0 || failed.length > 0;
   });
@@ -729,7 +760,8 @@ function sendersPanel() {
     const status = r.daily_cap === 0 ? "paused (cap 0)"
       : (r.status || (r.provider === "microsoft" ? "Microsoft not connected yet" : "not used yet"));
     const warn = r.daily_cap > 0 && !canSend(r);
-    const connect = r.provider === "microsoft" && !r.status?.startsWith("ok")
+    // Offered only when the sign-in is missing or failed. "paused" is about the cap, not the sign-in.
+    const connect = r.provider === "microsoft" && !/^(ok|paused)/.test(r.status || "")
       ? ` <button ${accountsBusy ? 'disabled' : ''} onclick="connectMicrosoft('${escapeHtml(r.email)}')">Connect</button>` : '';
     return `<tr><td>${escapeHtml(r.email)}</td><td>${escapeHtml(r.provider)}</td>
       <td class="num">${r.sent_24h} / ${r.daily_cap}${full ? ' <span class="badge">full</span>' : ''}</td>
@@ -783,13 +815,138 @@ let C = null;                 // /api/campaign leads (null until loaded)
 let campError = "", campLoading = false;
 let campOpen = null;          // "strategy:id" of the lead shown in the side panel
 let campShown = [];           // the filtered, sorted rows currently in the table
-const campFilter = { q: "", strategy: "", status: "", state: "", email_type: "", flags: "" };
+const campFilter = { q: "", stage: "", strategy: "", status: "", state: "", email_type: "", flags: "" };
 const campSort = { key: "id", dir: 1 };
 const campDocs = new Map();   // details_key -> markdown text
 const CAMP_COLS = [["id", "#"], ["studio", "Studio"],
   ["what_they_make", "What they make"], ["state", "State"], ["registered_date", "Registered"],
-  ["status", "Status"], ["flags", "Flags"]];
+  ["stage", "Mail"], ["status", "Status"], ["flags", "Flags"]];
 const campKey = (x) => `${x.strategy}:${x.id}`;
+let campVersion = 0;          // bumped on every load, so the table repaints when data changes
+const campPicked = new Set(); // keys ticked in the table
+let campBusy = false;
+// Where a lead is in the mail flow. "Replied" is a sent mail the studio answered.
+const campStage = (x) => (x.mail_status === "Sent" && x.replied ? "Replied" : x.mail_status || "New");
+const campHeld = (x) => !!x.tracker_match || /Already in tracker/i.test(x.flags || "");
+const CAMP_STAGES = ["New", "Verifying", "Accepted", "Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced", "Rejected"];
+// The review tabs that also list campaign mails, and the stages each one shows.
+const CAMP_TABS = { accepted: ["Verifying", "Accepted"], mail: ["Drafted"], scheduled: ["Scheduled", "Sending"] };
+const viewKind = { accepted: "steam", mail: "steam", scheduled: "steam" };
+function campStageLeads(t) {
+  const stages = CAMP_TABS[t];
+  return stages && C ? C.filter((x) => stages.includes(campStage(x))) : [];
+}
+const campMode = () => !!CAMP_TABS[tab] && viewKind[tab] === "campaign";
+function setKind(kind) { viewKind[tab] = kind; shot = 0; armed = null; showAll = false; renderedHTML = null; render(); }
+function paintKindBar() {
+  const bar = $("#kindbar");
+  if (!bar) return;
+  const leads = campStageLeads(tab);
+  let html = "";
+  if (CAMP_TABS[tab] && (leads.length || viewKind[tab] === "campaign")) {
+    const on = viewKind[tab];
+    html = `<button class="${on === "steam" ? "on" : ""}" onclick="setKind('steam')">🎮 Steam ${Q[tab].length}</button>` +
+      `<button class="${on === "campaign" ? "on" : ""}" onclick="setKind('campaign')">🔎 Campaign ${leads.length}</button>`;
+  }
+  if (bar.innerHTML !== html) bar.innerHTML = html;
+}
+async function campAct(action, leads, extra = {}) {
+  if (campBusy || !leads.length) return null;
+  campBusy = true; render();
+  let out = null;
+  try {
+    const r = await fetch("/api/campaign/act", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, leads: leads.map((x) => ({ strategy: x.strategy, id: x.id })), ...extra }),
+      signal: AbortSignal.timeout(60000) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || r.status);
+    out = body;
+    const done = { accept: "sent for email verification", approve: "scheduled", unschedule: "taken off the schedule",
+      redraft: "sent back for a new draft", reject: "rejected", restore: "restored" }[action] || "updated";
+    toast(`${out.moved.length} ${done}` + (out.failed.length ? `, ${out.failed.length} not changed` : ""), out.moved.length ? "info" : "error");
+  } catch (e) { toast(`Campaign action failed: ${e.message}`); }
+  campBusy = false;
+  await loadCampaign();
+  if (campOpen) paintCampStage();
+  return out;
+}
+function campAcceptPicked() {
+  const leads = C.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New");
+  const held = leads.filter(campHeld);
+  const free = leads.filter((x) => !campHeld(x));
+  if (!free.length) { toast(held.length ? `${held.length} selected studio(s) are already in the Steam tracker. Open one to accept it on its own.` : "Select studios in the New stage first."); return; }
+  campAct("accept", free).then((out) => { if (out) campPicked.clear(); paintCampRows(true);
+    if (out && held.length) toast(`${out.moved.length} sent for verification. ${held.length} held: already in the Steam tracker.`, "info"); });
+}
+function campPick(key, on) { if (on) campPicked.add(key); else campPicked.delete(key); paintCampRows(); }
+function campPickShown(on) { for (const x of campShown) if (on && campStage(x) === "New") campPicked.add(campKey(x)); else campPicked.delete(campKey(x)); paintCampRows(true); }
+function campLead(key) { return C?.find((x) => campKey(x) === key); }
+function campDo(action, key, extra) { const lead = campLead(key); if (lead) campAct(action, [lead], extra); }
+function campRecipients(x) {
+  return x.to_email ? `<div class="to">To: ${escapeHtml(x.to_email)}${x.cc_email ? ` · Cc: ${escapeHtml(x.cc_email)}` : ""}</div>` : "";
+}
+// The block at the top of the side panel: where the lead is, who gets the mail, what can be done.
+function paintCampStage() {
+  const box = $("#cpanelStage"), x = campLead(campOpen);
+  if (!box) return;
+  if (!x) { box.innerHTML = ""; return; }
+  const stage = campStage(x), key = escapeHtml(campKey(x));
+  const acts = [];
+  const b = (label, action, cls = "", extra = "") => `<button class="${cls}" ${campBusy ? "disabled" : ""} onclick="campDo('${action}','${key}'${extra})">${label}</button>`;
+  if (stage === "New") acts.push(campHeld(x) ? b("Accept anyway", "accept", "go", ",{include_held:true}") : b("✅ Accept", "accept", "go"), b("Reject", "reject"));
+  if (stage === "Accepted") acts.push(b("Reject", "reject"));
+  if (stage === "Drafted") acts.push(b("✅ Approve", "approve", "go"), b("New draft", "redraft"), b("Reject", "reject"));
+  if (stage === "Scheduled") acts.push(b("Unschedule", "unschedule"));
+  if (stage === "Rejected") acts.push(b("Restore", "restore"));
+  box.innerHTML = `<div class="cstage"><span class="pill st-${stage}">${stage}</span>
+    ${campHeld(x) ? `<div class="note">⚠ Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}</div>` : ""}
+    ${campRecipients(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+    ${x.mail_subject && ["Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced"].includes(stage)
+      ? `<details><summary>${escapeHtml(x.mail_subject)}</summary><div class="text" style="white-space:pre-wrap">${escapeHtml(x.mail_body || "")}</div></details>` : ""}
+    ${x.sender ? `<div class="meta">From ${escapeHtml(x.sender)}${x.sent_at ? ` · ${escapeHtml(fmtLong(x.sent_at))}` : ""}</div>` : ""}
+    ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}</div>`;
+}
+// Accepted / Mail / Scheduled, campaign side: one card per lead in that stage.
+function renderCampStage(view) {
+  if (C === null) {
+    if (!campLoading && !campError) loadCampaign();
+    paint(view, `<div class="empty">${escapeHtml(campError || "Loading campaign…")}</div>`);
+    return;
+  }
+  const leads = campStageLeads(tab).sort((a, b) => String(a.status_at || "").localeCompare(String(b.status_at || "")) || a.id - b.id);
+  const dis = campBusy ? "disabled" : "";
+  const card = (x) => {
+    const stage = campStage(x), key = escapeHtml(campKey(x));
+    const b = (label, action, cls = "") => `<button class="${cls}" ${dis} onclick="campDo('${action}','${key}')">${label}</button>`;
+    const acts = stage === "Drafted" ? b("Reject", "reject") + b("New draft", "redraft") + b("✅ Approve", "approve", "go")
+      : stage === "Scheduled" ? b("Unschedule", "unschedule")
+      : stage === "Accepted" ? b("Reject", "reject") : "";
+    return `<div class="ccard">
+      <h3><a onclick="openCamp('${key}')">${escapeHtml(x.studio)}</a> <span class="pill st-${stage}">${stage === "Accepted" ? "Waiting for a draft" : stage === "Verifying" ? "Verifying email" : stage}</span>
+        <span class="pill direct">${escapeHtml(x.strategy)}</span></h3>
+      <div class="meta">${escapeHtml(x.what_they_make || "")}</div>
+      ${campRecipients(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+      ${x.mail_subject && stage !== "Accepted" && stage !== "Verifying" ? `<div class="subj">${escapeHtml(x.mail_subject)}</div><div class="text">${escapeHtml(x.mail_body || "")}</div>` : ""}
+      ${acts ? `<div class="acts">${acts}</div>` : ""}</div>`;
+  };
+  const drafted = leads.filter((x) => campStage(x) === "Drafted");
+  const top = tab === "mail" && drafted.length > 1
+    ? `<div class="bulk top"><button ${dis} onclick="campAct('approve', campStageLeads('mail'))">✅ Approve all ${drafted.length} campaign mails</button></div>` : "";
+  paint(view, top + (leads.map(card).join("") || '<div class="empty">No campaign mails here.</div>'));
+}
+// Home: the campaign's own counts. Each tile opens where those leads are.
+function campTiles() {
+  if (!C || !C.length) return "";
+  const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
+  for (const x of C) n[campStage(x)]++;
+  const tile = (stage, label, go) => `<button class="tile" onclick="${go}"><b>${n[stage]}</b><span>${label}</span></button>`;
+  const table = (stage) => `campFilter.stage='${stage}';openTab('campaign')`;
+  const cards = (t) => `viewKind.${t}='campaign';openTab('${t}')`;
+  return `<h2>Campaign</h2>` + tile("New", "Not mailed yet", table("New")) + tile("Verifying", "Verifying email", cards("accepted")) +
+    tile("Accepted", "Accepted", cards("accepted")) + tile("Drafted", "Drafted", cards("mail")) + tile("Scheduled", "Scheduled", cards("scheduled")) +
+    (n.Sending ? tile("Sending", "Sending", cards("scheduled")) : "") + tile("Sent", "Sent, no reply", table("Sent")) +
+    tile("Replied", "Replied", table("Replied")) + tile("Bounced", "Bounced", table("Bounced"));
+}
 async function loadCampaign() {
   if (campLoading) return;
   campLoading = true;
@@ -797,7 +954,7 @@ async function loadCampaign() {
     const r = await fetch("/api/campaign", { signal: AbortSignal.timeout(30000), cache: "no-store" });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || r.status);
-    C = body.leads || []; campError = "";
+    C = body.leads || []; campError = ""; campVersion++;
   } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
   finally { campLoading = false; render(); }
 }
@@ -805,6 +962,7 @@ function campRows() {
   const words = campFilter.q.toLowerCase().split(/\s+/).filter(Boolean);
   const rows = C.filter((x) => {
     for (const k of ["strategy", "status", "state", "email_type"]) if (campFilter[k] && x[k] !== campFilter[k]) return false;
+    if (campFilter.stage && campStage(x) !== campFilter.stage) return false;
     if (campFilter.flags === "none" ? x.flags : campFilter.flags === "any" ? !x.flags
       : campFilter.flags && !(x.flags || "").split("; ").includes(campFilter.flags)) return false;
     if (!words.length) return true;
@@ -813,8 +971,9 @@ function campRows() {
     return words.every((w) => text.includes(w));
   });
   const { key, dir } = campSort;
+  const value = (x) => (key === "stage" ? CAMP_STAGES.indexOf(campStage(x)) : x[key]);
   return rows.sort((a, b) => {
-    const va = a[key], vb = b[key];
+    const va = value(a), vb = value(b);
     if (va == null || vb == null) return (va == null) - (vb == null) || a.id - b.id;   // blanks last
     return (typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), undefined, { sensitivity: "base" })) * dir || a.id - b.id;
   });
@@ -840,14 +999,17 @@ function renderCampaign(view) {
     <div class="cbar">
       <input type="search" placeholder="Search studio, email, game, founder…" aria-label="Search leads"
         value="${escapeHtml(campFilter.q)}" oninput="campFilter.q=this.value;paintCampRows()">
+      ${campOptions("stage", "All mail stages", CAMP_STAGES)}
       ${strategies.length > 1 ? campOptions("strategy", "All batches", strategies) : ""}
       ${campOptions("status", "All statuses", uniq("status"))}
       ${campOptions("state", "All states", uniq("state"))}
       ${campOptions("email_type", "All email types", uniq("email_type"))}
       ${campOptions("flags", "Any flags or none", flags, [["none", "No flags"], ["any", "Has a flag"]])}
+      <button class="go" id="campAccept" onclick="campAcceptPicked()">✅ Accept selected</button>
       <span class="meta" id="campCount"></span>
     </div>
-    <div class="cwrap"><table class="ctable"><thead><tr>${CAMP_COLS.map(([k, l]) =>
+    <div class="cwrap"><table class="ctable"><thead><tr><th class="pick"><input type="checkbox" id="campAll" aria-label="Select all shown studios that are not mailed yet"
+      onclick="campPickShown(this.checked)"></th>${CAMP_COLS.map(([k, l]) =>
       `<th data-k="${k}" onclick="setCampSort('${k}')">${l}<span></span></th>`).join("")}</tr></thead>
       <tbody id="campBody"></tbody></table></div>`;
   paintCampRows(true);
@@ -857,26 +1019,34 @@ function paintCampRows(force = false) {
   const body = $("#campBody");
   if (!body || !C) return;
   campShown = campRows();
-  const signature = JSON.stringify([campFilter, campSort, campOpen, C.length, campShown.length]);
+  const signature = JSON.stringify([campFilter, campSort, campOpen, campVersion, campShown.length, campPicked.size, campBusy]);
   if (!force && signature === campPainted) return;
   campPainted = signature;
   $("#campCount").textContent = campShown.length === C.length ? `${C.length} studios` : `${campShown.length} of ${C.length} studios`;
-  document.querySelectorAll(".ctable th").forEach((th) => {
+  const picked = C.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New").length;
+  const accept = $("#campAccept");
+  if (accept) { accept.textContent = `✅ Accept selected (${picked})`; accept.disabled = campBusy || !picked; }
+  const stageSelect = document.querySelector('select[aria-label="All mail stages"]');
+  if (stageSelect && stageSelect.value !== campFilter.stage) stageSelect.value = campFilter.stage;
+  document.querySelectorAll(".ctable th[data-k]").forEach((th) => {
     const on = th.dataset.k === campSort.key;
     th.classList.toggle("on", on);
     th.querySelector("span").textContent = on ? (campSort.dir > 0 ? " ▲" : " ▼") : "";
   });
   body.innerHTML = campShown.map((x) => `
     <tr class="${campKey(x) === campOpen ? "on" : ""}" onclick="openCamp('${escapeHtml(campKey(x))}')">
+      <td class="pick" onclick="event.stopPropagation()">${campStage(x) === "New"
+        ? `<input type="checkbox" aria-label="Select ${escapeHtml(x.studio)}" ${campPicked.has(campKey(x)) ? "checked" : ""} onchange="campPick('${escapeHtml(campKey(x))}', this.checked)">` : ""}</td>
       <td class="num">${x.id}</td>
       <td class="studio">${escapeHtml(x.studio)}${/^https?:\/\//i.test(x.website || "")
         ? ` <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener" title="Website" onclick="event.stopPropagation()">🔗</a>` : ""}</td>
       <td class="make">${escapeHtml(x.what_they_make || "")}</td>
       <td>${escapeHtml(x.state || "")}</td>
       <td class="nowrap" title="${escapeHtml(x.registered || "")}">${escapeHtml(x.registered_date || x.registered || "")}</td>
+      <td class="nowrap"><span class="pill st-${campStage(x)}">${campStage(x)}</span></td>
       <td><span class="pill ${/^confirmed/i.test(x.status || "") ? "ok" : "check"}">${escapeHtml(x.status || "")}</span></td>
-      <td>${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
-    </tr>`).join("") || '<tr><td colspan="7" class="empty">No studios match.</td></tr>';
+      <td>${x.tracker_match ? `<span class="pill held" title="${escapeHtml(x.tracker_match)}">In Steam tracker</span> ` : ""}${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
+    </tr>`).join("") || '<tr><td colspan="9" class="empty">No studios match.</td></tr>';
 }
 function setCampSort(key) {
   if (campSort.key === key) campSort.dir = -campSort.dir; else { campSort.key = key; campSort.dir = 1; }
@@ -887,6 +1057,7 @@ async function openCamp(key) {
   if (!lead) return;
   campOpen = key;
   paintCampRows();
+  paintCampStage();
   $("#cpanelTitle").textContent = lead.studio;
   const link = $("#cpanelLink");
   if (/^https?:\/\//i.test(lead.details_url || "")) { link.href = lead.details_url; link.hidden = false; } else link.hidden = true;
@@ -1330,7 +1501,7 @@ document.addEventListener("touchstart", (e) => {
   tx = e.changedTouches[0].clientX; ty = e.changedTouches[0].clientY;
 }, { passive: true });
 document.addEventListener("touchend", (e) => {
-  if (tx === null || !Q || !Q[tab]?.length) return;
+  if (tx === null || !Q || !Q[tab]?.length || campMode()) return;
   const dx = e.changedTouches[0].clientX - tx;
   const dy = e.changedTouches[0].clientY - ty;
   tx = null;
@@ -1409,7 +1580,7 @@ document.querySelectorAll(".tab").forEach((b) =>
   b.addEventListener("click", () => { tab = b.dataset.tab; shot = 0; armed = null; showAll = false; render(); }));
 document.addEventListener("keydown", (e) => {
   if (tab === "replies" && openReply && e.key === "Escape") { closeReply(); return; }
-  if (tab === "campaign" && campOpen) {
+  if ((tab === "campaign" || campMode()) && campOpen) {
     if (e.key === "Escape") { closeCamp(); return; }
     if (!/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) {
       if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); campStep(-1); return; }
@@ -1417,7 +1588,7 @@ document.addEventListener("keydown", (e) => {
     }
   }
   if (/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) return;   // typing / picking a sort
-  if (!Q || !Q[tab]?.length) return;
+  if (!Q || !Q[tab]?.length || campMode()) return;   // campaign cards have their own buttons
   const key = e.key.toLowerCase();
   if (e.key === "ArrowLeft") move(-1);
   else if (e.key === "ArrowRight") move(1);
@@ -1427,6 +1598,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 load();
+loadCampaign();   // campaign counts for Home and the review tabs
+// Campaign leads change while a verify or send run works, so they are re-read on their own timer.
+if (typeof setInterval === "function") setInterval(() => {
+  if (C && !campBusy && !campLoading && document.visibilityState === "visible") loadCampaign();
+}, 45000);
 
 // ---- auto refresh ----
 // Quietly reloads data every 30 s while the tab is visible, and right away when the

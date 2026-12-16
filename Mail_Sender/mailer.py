@@ -183,10 +183,15 @@ def load_accounts(*, record=False):
             acct.password = "oauth" if _ms_connected(email) else ""
         if acct.ready and (acct.gmail or acct.imap):
             mailboxes.append(acct)
-        problem = _account_problem(acct) or ("paused (daily cap 0)" if not acct.cap else "")
+        problem = _account_problem(acct)
         if problem:
             if record:
                 pipeline.set_sender_status(email, problem)
+            continue
+        if not acct.cap:
+            # Paused (daily cap 0): not a sign-in problem, so the last sign-in result is kept.
+            # Overwriting it made the dashboard ask to connect a Microsoft mailbox again
+            # after every send run, although its sign-in was still valid.
             continue
         senders.append(acct)
     # The legacy inbox still receives replies to mails sent before rotation.
@@ -315,11 +320,12 @@ class MailNotSubmittedError(RuntimeError):
     """A failure before submitting DATA, so retry cannot duplicate a delivery."""
 
 
-def _send(user, password, to, subject, body, *, message_id=None, smtp=None, name=None, login=None):
+def _send(user, password, to, subject, body, *, message_id=None, smtp=None, name=None, login=None,
+          cc=None):
     s = None
     try:
         msg = gmail_api.build_message(user, to, subject, body, name=name or SENDER_NAME,
-                                      message_id=message_id)
+                                      message_id=message_id, cc=cc)
         host, port = smtp or (SMTP_HOST, SMTP_PORT)
         s = smtplib.SMTP(host, port, timeout=30)
         s.starttls(context=ssl.create_default_context())
@@ -345,10 +351,10 @@ def _send(user, password, to, subject, body, *, message_id=None, smtp=None, name
                 s.close()
 
 
-def _send_gmail(account, to, subject, body, *, message_id):
+def _send_gmail(account, to, subject, body, *, message_id, cc=None):
     """Same message as _send, through users.messages.send as the impersonated mailbox."""
     msg = gmail_api.build_message(account.email, to, subject, body, name=account.name,
-                                  message_id=message_id)
+                                  message_id=message_id, cc=cc)
     try:
         return gmail_api.send(account.email, msg)
     except (gmail_api.GmailAuthError, gmail_api.GmailNotSent) as exc:
@@ -1143,6 +1149,25 @@ def _selftest():
     print("selftest ok")
 
 
+def _campaign_send(code, started, *, dry_run=False, limit=None):
+    """After the Steam send: research campaign mails use the room left in the account caps.
+    Skipped when the Steam send ended with an error, so a broken run sends nothing more."""
+    if code:
+        print("Steam send did not end cleanly; campaign mails are left for the next run.")
+        return code
+    import campaign
+    budget = float(os.environ.get("SEND_TIME_BUDGET_SECONDS", "0"))
+    try:
+        stats = campaign.send(dry_run=dry_run, limit=limit, wait_first=not dry_run, mailer=sys.modules[__name__],
+                              deadline=started + budget if budget else float("inf"))
+    except Exception as exc:
+        print(f"STOP campaign send: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        return 1
+    campaign._summary("Send campaign mails", stats)
+    return int(bool(stats["uncertain"] or stats["accepted_unrecorded"]))
+
+
 def resolve_sending(appid, outcome):
     """Operator resolution for an SMTP result that could not be proven automatically."""
     if outcome == "sent":
@@ -1177,4 +1202,6 @@ if __name__ == "__main__":
         lim = None
         if "--limit" in args:
             lim = int(args[args.index("--limit") + 1])
-        raise SystemExit(main(dry_run="--dry-run" in args, limit=lim))
+        started = time.monotonic()
+        code = main(dry_run="--dry-run" in args, limit=lim)
+        raise SystemExit(_campaign_send(code, started, dry_run="--dry-run" in args, limit=lim))

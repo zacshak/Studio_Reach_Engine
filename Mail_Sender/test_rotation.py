@@ -73,7 +73,8 @@ class RotationTest(unittest.TestCase):
         self.seed(1)
         mailer.main()
         status = dict(self.sql("SELECT email, last_status FROM sender_accounts"))
-        self.assertEqual(status["p@gmail.test"], "paused (daily cap 0)")
+        # a paused account keeps its last sign-in result; the dashboard shows "paused" from its cap
+        self.assertIsNone(status["p@gmail.test"])
         self.assertEqual(status["m@ms.test"], "Microsoft not connected yet")
         self.assertEqual(status["nopw@studio.test"], "no app password in SENDER_ACCOUNTS")
         self.assertEqual(status["a@studio.test"], "ok")

@@ -5,6 +5,7 @@
 // Set the AUTO_SEND variable to 'off' to disable.
 import { dispatchWorkflow } from './agent-actions.js';
 import { queueSocialsStatement } from './socials.js';
+import { CAMPAIGN_SCHEDULED_SQL } from './campaign.js';
 
 export const AUTO_SEND_EVERY_MIN = 10;
 export const MIN_GAP_MINUTES = 30; // never start a run within 30 min of the previous one
@@ -39,7 +40,12 @@ export async function autoSend(env, sql, { now = Date.now(), fetcher = fetch } =
   if (env.AUTO_SEND === 'off') return 'disabled';
   if (new Date(now).getUTCMinutes() % AUTO_SEND_EVERY_MIN) return 'not this minute';
   const [[[scheduled, room]]] = await sql(env, [[AUTO_SEND_SQL]]);
-  if (!Number(scheduled)) return 'nothing approved';
+  // Research campaign mails are sent by the same run, after the Steam mails.
+  let campaign = 0;
+  if (!Number(scheduled)) {
+    try { campaign = Number((await sql(env, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0]) || 0; } catch { campaign = 0; }
+  }
+  if (!Number(scheduled) && !campaign) return 'nothing approved';
   if (!Number(room)) return 'all accounts at their 24h cap';
   const last = await latestSendRun(env, fetcher);
   if (last && last.status !== 'completed') return 'send run already active';
