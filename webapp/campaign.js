@@ -15,14 +15,17 @@ export const CAMPAIGN_COLUMNS = [
   ['tracker_match', 'TEXT'], ['mail_status', "TEXT NOT NULL DEFAULT 'New'"], ['to_email', 'TEXT'], ['cc_email', 'TEXT'],
   ['email_issue', 'TEXT'], ['mail_subject', 'TEXT'], ['mail_body', 'TEXT'], ['sender', 'TEXT'], ['message_id', 'TEXT'],
   ['send_token', 'TEXT'], ['send_started_at', 'TEXT'], ['sent_at', 'TEXT'], ['direct_id', 'INTEGER'], ['status_at', 'TEXT'],
+  // research before drafting (campaign-work.js): when, what it concluded, and the template chosen
+  ['researched_at', 'TEXT'], ['research_verdict', 'TEXT'], ['research_note', 'TEXT'], ['template_fits', 'TEXT'], ['mail_template', 'INTEGER'],
 ];
 const SCHEMAS = [CAMPAIGN_SCHEMA.replace(/, PRIMARY KEY/, `, ${CAMPAIGN_COLUMNS.map(c => c.join(' ')).join(', ')}, PRIMARY KEY`)];
 
 export const CAMPAIGN_FIELDS = ['strategy', 'id', 'studio', 'best_email', 'email_type', 'emails_found', 'website',
   'what_they_make', 'platforms', 'state', 'registered', 'registered_date', 'steam_game', 'linkedin', 'founders',
   'status', 'flags', 'details_key', 'details_url', 'tracker_match', 'mail_status', 'to_email', 'cc_email',
-  'email_issue', 'mail_subject', 'mail_body', 'sender', 'sent_at', 'direct_id', 'status_at'];
-const NUMBERS = new Set(['id', 'emails_found', 'direct_id']);
+  'email_issue', 'mail_subject', 'mail_body', 'sender', 'sent_at', 'direct_id', 'status_at', 'researched_at',
+  'research_verdict', 'research_note', 'mail_template'];
+const NUMBERS = new Set(['id', 'emails_found', 'direct_id', 'mail_template']);
 
 // replied: the studio answered the sent mail (the reply scan stores it under the key -direct_id)
 export const CAMPAIGN_SQL = `SELECT ${CAMPAIGN_FIELDS.map(f => 'c.' + f).join(', ')},
@@ -98,11 +101,14 @@ async function saveDraft(env, body, run) {
   const text = typeof body.body === 'string' ? body.body.trim() : '';
   if (!subject || subject.length > 200 || /[\r\n]/.test(subject)) throw new CampaignRefused('subject must be one line of 1 to 200 characters');
   if (text.length < 40 || text.length > 6000) throw new CampaignRefused('body must be 40 to 6000 characters');
+  if (/[<>]/.test(subject + text)) throw new CampaignRefused('the mail still has a template slot or angle bracket in it');
   const [rows] = await run(env, [[
     `UPDATE research_campaign SET mail_subject=?, mail_body=?, mail_status='Drafted', status_at=CURRENT_TIMESTAMP
-     WHERE strategy=? AND id=? AND mail_status IN ('Accepted','Drafted') AND to_email IS NOT NULL RETURNING id`,
+     WHERE strategy=? AND id=? AND mail_status IN ('Accepted','Drafted') AND to_email IS NOT NULL
+     AND research_verdict IN ('ok','no_recent_activity') AND mail_template IS NOT NULL
+     AND researched_at >= datetime('now','-7 days') RETURNING id`,
     subject, text, strategy, id]]);
-  if (!rows.length) throw new CampaignRefused('the lead is not Accepted or Drafted with a verified address');
+  if (!rows.length) throw new CampaignRefused('a draft needs an Accepted or Drafted lead with a verified address and research saved in the last 7 days that chose a template');
   return { action: 'save_draft', moved: [{ strategy, id }], failed: [] };
 }
 

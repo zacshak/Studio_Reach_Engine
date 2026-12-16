@@ -19,6 +19,7 @@ A campaign lead moves through the same states as a game, kept on its own row:
     python Mail_Sender/campaign.py --send [--dry-run] [--limit N]
     python Mail_Sender/campaign.py --resolve-sending STRATEGY ID sent|retry
 """
+import faulthandler
 import json
 import os
 import random
@@ -61,6 +62,9 @@ LEAD_COLUMNS = (
     ("sent_at", "TEXT"),
     ("direct_id", "INTEGER"),           # direct_outreach.id of the sent mail (reply tracking)
     ("status_at", "TEXT"),
+    # research before drafting (webapp/campaign-work.js)
+    ("researched_at", "TEXT"), ("research_verdict", "TEXT"), ("research_note", "TEXT"),
+    ("template_fits", "TEXT"), ("mail_template", "INTEGER"),
 )
 EMAIL_COLUMNS = (("verify_result", "TEXT"), ("verify_reason", "TEXT"), ("verified_at", "TEXT"))
 
@@ -227,8 +231,9 @@ def claim(lead, *, token, message_id, sender):
             "UPDATE research_campaign SET mail_status='Sending', send_token=?, message_id=?, sender=?, "
             "send_started_at=CURRENT_TIMESTAMP, status_at=CURRENT_TIMESTAMP "
             "WHERE strategy=? AND id=? AND mail_status='Scheduled' AND to_email=? "
-            "AND coalesce(cc_email,'')=? RETURNING id",
-            (token, message_id, sender, lead["strategy"], lead["id"], lead["to"], lead["cc"] or "")).fetchone()
+            "AND coalesce(cc_email,'')=? AND mail_subject=? AND mail_body=? RETURNING id",
+            (token, message_id, sender, lead["strategy"], lead["id"], lead["to"], lead["cc"] or "",
+             lead["subject"], lead["body"])).fetchone()
         conn.commit()
     return row is not None
 
@@ -253,34 +258,44 @@ def set_message_id(lead, message_id, *, token):
         conn.commit()
 
 
-def mark_sent(strategy, lead_id, *, token=None):
-    """Sending -> Sent. Registers the mail for reply tracking and counts it against the
-    sending account's 24h cap. Safe to repeat."""
+def mark_sent(strategy, lead_id, *, token=None, note=None):
+    """Sending -> Sent, in one transaction with its bookkeeping: the mail is registered in
+    direct_outreach (reply tracking) and counted in mail_send_log (the account's 24h cap).
+    Safe to repeat: a repeat finishes bookkeeping an interrupted earlier call left undone."""
     ensure_schema()
+    fields = "studio, to_email, sender, message_id, mail_subject, sent_at, cc_email, direct_id"
     with closing(pipeline._rw()) as conn:
         row = conn.execute(
             "UPDATE research_campaign SET mail_status='Sent', sent_at=COALESCE(sent_at,CURRENT_TIMESTAMP), "
-            "status_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? AND mail_status='Sending'"
-            + (" AND send_token=?" if token else "") +
-            " RETURNING studio, to_email, sender, message_id, mail_subject, sent_at, cc_email",
-            (strategy, int(lead_id)) + ((token,) if token else ())).fetchone()
-        conn.commit()
+            "status_at=CURRENT_TIMESTAMP, email_issue=CASE WHEN ? IS NULL THEN email_issue "
+            "WHEN email_issue IS NULL THEN ? ELSE email_issue || '; ' || ? END "
+            "WHERE strategy=? AND id=? AND mail_status='Sending'"
+            + (" AND send_token=?" if token else "") + f" RETURNING {fields}",
+            (note, note, note, strategy, int(lead_id)) + ((token,) if token else ())).fetchone()
         if row is None:
-            current = conn.execute("SELECT mail_status FROM research_campaign WHERE strategy=? AND id=?",
-                                   (strategy, int(lead_id))).fetchone()
-            if not current or current[0] != "Sent":
-                raise RuntimeError(f"cannot mark {strategy}:{lead_id} Sent from "
-                                   f"{current[0] if current else 'missing'}")
-            return
-    studio, to, sender, message_id, subject, sent_at, cc = row
-    key = pipeline.add_direct_outreach(
-        campaign_label(strategy), studio, to, sender, message_id, sent_at, subject=subject,
-        note=f"cc {cc}" if cc else None)
-    with closing(pipeline._rw()) as conn:
+            row = conn.execute(f"SELECT {fields}, mail_status FROM research_campaign WHERE strategy=? AND id=?",
+                               (strategy, int(lead_id))).fetchone()
+            if not row or row[-1] != "Sent":
+                conn.rollback()
+                raise RuntimeError(f"cannot mark {strategy}:{lead_id} Sent from {row[-1] if row else 'missing'}")
+            if row[7] is not None:      # already Sent with its bookkeeping done
+                conn.commit()
+                return
+        studio, to, sender, message_id, subject, sent_at, cc = row[:7]
+        mid = (message_id or "").strip()
+        if not (mid.startswith("<") and mid.endswith(">")):
+            mid = f"<{mid.strip('<>')}>"
+        conn.execute(
+            "INSERT INTO direct_outreach (campaign, studio, email, mailbox, subject, message_id, sent_at, note) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING",
+            (campaign_label(strategy), studio, to.strip().lower(), sender.strip().lower(), subject, mid,
+             pipeline._utc_seconds(sent_at), f"cc {cc}" if cc else None))
+        direct_id = int(conn.execute("SELECT id FROM direct_outreach WHERE message_id=?", (mid,)).fetchone()[0])
         conn.execute("UPDATE research_campaign SET direct_id=? WHERE strategy=? AND id=?",
-                     (-key, strategy, int(lead_id)))
+                     (direct_id, strategy, int(lead_id)))
         # the conversation key (negative) stands in for the appid of a Steam mail
-        conn.execute("INSERT INTO mail_send_log (appid, sender) VALUES (?, ?)", (key, sender))
+        if conn.execute("SELECT 1 FROM mail_send_log WHERE appid=?", (-direct_id,)).fetchone() is None:
+            conn.execute("INSERT INTO mail_send_log (appid, sender) VALUES (?, ?)", (-direct_id, sender))
         conn.commit()
 
 
@@ -325,6 +340,19 @@ def deliver(lead, account, mailer):
         if isinstance(cause, (KeyboardInterrupt, SystemExit)):
             _persist(release, lead, "Scheduled", token=token)
             raise KeyboardInterrupt from cause
+        if isinstance(cause, smtplib.SMTPRecipientsRefused):
+            refused = {str(r).strip().strip("<>").casefold() for r in cause.recipients}
+            wanted = {a.casefold() for a in (lead["to"], lead["cc"]) if a}
+            if wanted - refused:
+                # Some recipients were accepted, so the mail has gone out. Sending it again
+                # would mail them twice: it is Sent, with the refused address noted.
+                note = "Refused at send: " + ", ".join(sorted(wanted & refused))
+                if not _persist(mark_sent, lead["strategy"], lead["id"], token=token, note=note):
+                    print(f"ACCEPTED {name}: delivered to some recipients, Message-ID {message_id}. "
+                          "Its Sent state is unconfirmed. Do not resend.")
+                    return "accepted_unrecorded"
+                print(f"  sent {name} {lead['studio']} from {account.email}, but {note}")
+                return "sent"
         codes = ([code for code, _ in cause.recipients.values()]
                  if isinstance(cause, smtplib.SMTPRecipientsRefused) else [getattr(cause, "smtp_code", 0)])
         setup = isinstance(exc, mailer.MailNotSubmittedError)
@@ -377,14 +405,18 @@ def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, 
     for lead in leads:
         if limit is not None and stats["sent"] >= limit:
             break
-        if not pipeline.normalize_email(lead["to"]) or not (lead["subject"] or "").strip() \
-                or not (lead["body"] or "").strip():
-            print(f"SKIP {lead['strategy']}:{lead['id']}: no recipient or empty draft -> back to Accepted")
+        no_recipient = not pipeline.normalize_email(lead["to"])
+        if no_recipient or not (lead["subject"] or "").strip() or not (lead["body"] or "").strip():
+            target = "New" if no_recipient else "Accepted"
+            print(f"SKIP {lead['strategy']}:{lead['id']}: "
+                  f"{'no usable recipient' if no_recipient else 'empty draft'} -> back to {target}")
             if not dry_run:
                 with closing(pipeline._rw()) as conn:
-                    conn.execute("UPDATE research_campaign SET mail_status='Accepted', status_at=CURRENT_TIMESTAMP "
-                                 "WHERE strategy=? AND id=? AND mail_status='Scheduled'",
-                                 (lead["strategy"], lead["id"]))
+                    conn.execute(
+                        "UPDATE research_campaign SET mail_status=?, status_at=CURRENT_TIMESTAMP, "
+                        "email_issue=CASE WHEN ? THEN 'No usable recipient at send time' ELSE email_issue END "
+                        "WHERE strategy=? AND id=? AND mail_status='Scheduled'",
+                        (target, 1 if no_recipient else 0, lead["strategy"], lead["id"]))
                     conn.commit()
             stats["rejected"] += 1
             continue
@@ -406,7 +438,13 @@ def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, 
             print(f"    waiting {gap}s before next…")
             sleep(gap)
         attempted = True
-        outcome = deliver(lead, account, mailer)
+        watchdog = getattr(mailer, "MAIL_WATCHDOG_SECONDS", 0)
+        if watchdog:      # a hung database call ends the run instead of freezing it for hours
+            faulthandler.dump_traceback_later(watchdog, exit=True)
+        try:
+            outcome = deliver(lead, account, mailer)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
         stats[outcome if outcome in stats else "deferred"] += 1
         if outcome == "halted":
             with suppress(Exception):

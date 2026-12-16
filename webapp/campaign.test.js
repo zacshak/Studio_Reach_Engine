@@ -56,10 +56,18 @@ test('when verification cannot start, the accepted leads go back to New', async 
 test('a draft is saved only for an accepted lead with a verified address, then approved, unscheduled and sent back for redrafting', async () => {
   const { sql, add, status, db } = fixture();
   add(1, { mail_status: 'Accepted', to_email: 'hi@s1.test' }); add(2, { mail_status: 'New' });
+  const early = { action: 'save_draft', subject: 'Hello there Studio 1', body: 'Hi there, I looked at what you are building and would like to help.' };
+  await assert.rejects(campaignAct({}, { ...early, ...lead(1) }, sql), /research saved in the last 7 days/, 'no draft before research');
+  db.exec("UPDATE research_campaign SET researched_at=datetime('now','-8 days'), research_verdict='ok', mail_template=2 WHERE id=1");
+  await assert.rejects(campaignAct({}, { ...early, ...lead(1) }, sql), /research saved in the last 7 days/, 'stale research');
+  db.exec("UPDATE research_campaign SET researched_at=datetime('now'), research_verdict='do_not_send' WHERE id=1");
+  await assert.rejects(campaignAct({}, { ...early, ...lead(1) }, sql), /research saved in the last 7 days/, 'research said do not send');
+  db.exec("UPDATE research_campaign SET research_verdict='ok' WHERE id=1");
+  await assert.rejects(campaignAct({}, { ...early, ...lead(1), body: 'Hi <founder first name>, I looked at what you are building and want to help.' }, sql), /template slot/);
   const draft = { action: 'save_draft', subject: 'Programming help for Studio 1', body: 'Hi there, I looked at what you are building and would like to help.' };
   await campaignAct({}, { ...draft, ...lead(1) }, sql);
   assert.equal(status(1), 'Drafted');
-  await assert.rejects(campaignAct({}, { ...draft, ...lead(2) }, sql), /not Accepted or Drafted/);
+  await assert.rejects(campaignAct({}, { ...draft, ...lead(2) }, sql), /Accepted or Drafted lead/);
   await assert.rejects(campaignAct({}, { ...draft, ...lead(1), subject: 'two\nlines' }, sql), /subject/);
   await assert.rejects(campaignAct({}, { ...draft, ...lead(1), body: 'short' }, sql), /body/);
   assert.equal(Number((await sql({}, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0]), 0);

@@ -105,6 +105,7 @@ class ProcessTest(unittest.TestCase):
                 (a, s) for a, _e, s in sent)[appid] == "scraped" else "no_mail"
 
         with patch.object(bounces, "fetch_bounces", return_value=msgs), \
+                patch.object(bounces, "_campaign_bounce", return_value=[]), \
                 patch.object(bounces.pipeline, "bounce_seen", return_value=False), \
                 patch.object(bounces.pipeline, "sent_rows", return_value=sent), \
                 patch.object(bounces.pipeline, "reject_email", side_effect=reject), \

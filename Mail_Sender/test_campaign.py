@@ -197,6 +197,104 @@ class Send(CampaignCase):
         self.assertEqual(pipeline.sent_last_24h(), {"me@mail.co": 1})
 
 
+class SendSafety(CampaignCase):
+    """Cases an independent review found: none of them may send a mail twice or lose its record."""
+
+    def send(self, fake, **kwargs):
+        return campaign.send(mailer=fake, sleep=lambda _s: None, **kwargs)
+
+    def test_cc_refused_but_to_accepted_is_sent_once_and_never_resent(self):
+        self.scheduled(1, "amy@x.co", "jobs@x.co")
+        fake = Fake([account("me@mail.co", 5)],
+                    fail=smtplib.SMTPRecipientsRefused({"jobs@x.co": (451, b"try later")}))
+        self.assertEqual(self.send(fake)["sent"], 1)
+        status, issue, direct = self.row(1, "mail_status, email_issue, direct_id")
+        self.assertEqual(status, "Sent")
+        self.assertIn("Refused at send: jobs@x.co", issue)
+        self.assertIsNotNone(direct)
+        fake.fail = None
+        self.assertEqual(self.send(fake)["sent"], 0)
+        self.assertEqual(fake.sent, [], "a second run must not mail the studio again")
+        self.assertEqual(pipeline.sent_last_24h(), {"me@mail.co": 1})
+
+    def test_to_refused_but_cc_accepted_is_also_sent_once(self):
+        self.scheduled(1, "amy@x.co", "jobs@x.co")
+        fake = Fake([account("me@mail.co", 5)],
+                    fail=smtplib.SMTPRecipientsRefused({"<Amy@X.co>": (550, b"no such user")}))
+        self.assertEqual(self.send(fake)["sent"], 1)
+        self.assertIn("Refused at send: amy@x.co", self.row(1, "email_issue")[0])
+
+    def test_every_recipient_refused_is_not_sent(self):
+        self.scheduled(1, "amy@x.co", "jobs@x.co")
+        fake = Fake([account("me@mail.co", 5)], fail=smtplib.SMTPRecipientsRefused(
+            {"amy@x.co": (550, b"no"), "jobs@x.co": (550, b"no")}))
+        self.assertEqual(self.send(fake)["rejected"], 1)
+        self.assertEqual(self.row(1, "mail_status, direct_id"), ("Drafted", None))
+        self.assertEqual(pipeline.sent_last_24h(), {})
+
+    def test_bookkeeping_lost_by_a_database_error_is_finished_on_the_retry(self):
+        self.scheduled(1, "amy@x.co")
+        lead = campaign.scheduled_leads()[0]
+        self.assertTrue(campaign.claim(lead, token="t", message_id="<m1@mail.co>", sender="me@mail.co"))
+        # the state an interrupted older version could leave behind: Sent, nothing registered
+        with closing(pipeline._rw()) as conn:
+            conn.execute("UPDATE research_campaign SET mail_status='Sent', sent_at=CURRENT_TIMESTAMP WHERE id=1")
+            conn.commit()
+        self.assertEqual((pipeline.direct_threads(), pipeline.sent_last_24h()), ([], {}))
+        campaign.mark_sent("strategy18", 1)
+        self.assertEqual(len(pipeline.direct_threads()), 1)
+        self.assertEqual(pipeline.sent_last_24h(), {"me@mail.co": 1})
+        campaign.mark_sent("strategy18", 1)
+        campaign.resolve_sending("strategy18", 1, "sent")
+        self.assertEqual(len(pipeline.direct_threads()), 1)
+        self.assertEqual(pipeline.sent_last_24h(), {"me@mail.co": 1})
+
+    def test_a_failure_inside_mark_sent_leaves_nothing_half_done(self):
+        self.scheduled(1, "amy@x.co")
+        lead = campaign.scheduled_leads()[0]
+        campaign.claim(lead, token="t", message_id="<m1@mail.co>", sender="me@mail.co")
+        with patch.object(pipeline, "_utc_seconds", side_effect=RuntimeError("database went away")):
+            with self.assertRaises(RuntimeError):
+                campaign.mark_sent("strategy18", 1, token="t")
+        self.assertEqual(self.row(1, "mail_status, direct_id"), ("Sending", None), "rolled back as a whole")
+        self.assertEqual(pipeline.sent_last_24h().get("me@mail.co"), None)
+        campaign.mark_sent("strategy18", 1, token="t")
+        self.assertEqual(self.row(1, "mail_status")[0], "Sent")
+        self.assertEqual(len(pipeline.direct_threads()), 1)
+
+    def test_a_draft_changed_after_it_was_read_is_not_sent(self):
+        self.scheduled(1, "amy@x.co")
+        lead = campaign.scheduled_leads()[0]
+        with closing(pipeline._rw()) as conn:    # the owner redrafted and approved again meanwhile
+            conn.execute("UPDATE research_campaign SET mail_body='A newer body' WHERE id=1")
+            conn.commit()
+        fake = Fake([account("me@mail.co", 5)])
+        self.assertEqual(campaign.deliver(lead, fake.accounts[0], fake), "skipped")
+        self.assertEqual((fake.sent, self.row(1, "mail_status")[0]), ([], "Scheduled"))
+        self.assertEqual(self.send(fake)["sent"], 1)
+        self.assertEqual(fake.sent[0]["body"], "A newer body")
+
+    def test_a_lead_with_no_usable_recipient_returns_to_new_with_the_reason(self):
+        self.scheduled(1, "amy@x.co")
+        with closing(pipeline._rw()) as conn:
+            conn.execute("UPDATE research_campaign SET to_email='not an address' WHERE id=1")
+            conn.commit()
+        fake = Fake([account("me@mail.co", 5)])
+        self.send(fake)
+        self.assertEqual(fake.sent, [])
+        self.assertEqual(self.row(1, "mail_status, email_issue"), ("New", "No usable recipient at send time"))
+
+    def test_the_hang_watchdog_is_armed_for_each_mail_and_always_disarmed(self):
+        self.scheduled(1, "amy@x.co")
+        fake = Fake([account("me@mail.co", 5)])
+        fake.MAIL_WATCHDOG_SECONDS = 1234
+        with patch.object(campaign.faulthandler, "dump_traceback_later") as arm, \
+                patch.object(campaign.faulthandler, "cancel_dump_traceback_later") as disarm:
+            self.send(fake)
+        arm.assert_called_once_with(1234, exit=True)
+        disarm.assert_called_once()
+
+
 class Bounce(CampaignCase):
     def test_a_dead_to_address_marks_the_lead_bounced_and_a_dead_cc_is_only_noted(self):
         self.lead(1, [("amy@x.co", "Company")], "Sent", to_email="amy@x.co", cc_email="jobs@x.co")
@@ -211,6 +309,56 @@ class Bounce(CampaignCase):
         self.lead(1, [("amy@x.co", "Company")], "Sent", to_email="amy@x.co")
         self.assertEqual(campaign.apply_bounce("amy@x.co", "550", apply=False), ["strategy18:1"])
         self.assertEqual(self.row(1, "mail_status")[0], "Sent")
+
+
+class BounceScan(unittest.TestCase):
+    """The bounce scan around the campaign hook: Steam handling must not depend on it."""
+
+    def scan(self, hook, sent=()):
+        import bounces
+        from datetime import datetime, timezone
+        from test_bounces import dsn
+        import email
+        from email import policy
+        raw = dsn("amy@x.co", "5.1.1", "550 5.1.1 user unknown")
+        msgs = [("k1", email.message_from_bytes(raw, policy=policy.default), raw)]
+        log, rejected = [], []
+        with patch.object(bounces, "fetch_bounces", return_value=msgs), \
+                patch.object(campaign, "apply_bounce", side_effect=hook), \
+                patch.object(bounces.pipeline, "reconnect"), \
+                patch.object(bounces.pipeline, "bounce_seen", return_value=False), \
+                patch.object(bounces.pipeline, "sent_rows", return_value=list(sent)), \
+                patch.object(bounces.pipeline, "reject_email",
+                             side_effect=lambda appid, **kw: rejected.append(appid) or "no_mail"), \
+                patch.object(bounces.pipeline, "cache_email_verification"), \
+                patch.object(bounces.pipeline, "record_bounce", side_effect=lambda k, **kw: log.append(kw)):
+            stats = bounces.process("u", "p", since=datetime(2026, 1, 1, tzinfo=timezone.utc), log=lambda *_: None)
+        return stats, log, rejected
+
+    def test_a_campaign_only_bounce_is_recorded_as_campaign(self):
+        stats, log, _ = self.scan(lambda *a, **k: ["strategy18:1"])
+        self.assertEqual((stats["campaign"], stats["unmatched"], log[0]["outcome"]), (1, 0, "campaign"))
+
+    def test_a_failing_hook_is_retried_once_and_then_succeeds(self):
+        answers = [RuntimeError("database blip"), ["strategy18:1"]]
+        def hook(*a, **k):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        stats, log, _ = self.scan(hook)
+        self.assertEqual((stats["campaign"], stats["errors"], log[0]["outcome"]), (1, 0, "campaign"))
+
+    def test_a_hook_that_keeps_failing_never_stops_the_steam_bounce(self):
+        def hook(*a, **k):
+            raise RuntimeError("down")
+        stats, log, rejected = self.scan(hook, sent=[(42, "amy@x.co", "seeded")])
+        self.assertEqual(rejected, [42], "the Steam game is still marked")
+        self.assertEqual((stats["no_mail"], stats["errors"], log[0]["outcome"]), (1, 1, "no_mail"))
+
+    def test_an_address_on_a_steam_game_and_a_campaign_lead_marks_both(self):
+        stats, log, rejected = self.scan(lambda *a, **k: ["strategy18:1"], sent=[(42, "amy@x.co", "seeded")])
+        self.assertEqual((rejected, stats["campaign"], stats["no_mail"]), ([42], 1, 1))
 
 
 class Message(unittest.TestCase):
