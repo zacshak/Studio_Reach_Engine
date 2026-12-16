@@ -8,9 +8,9 @@ Are you doing all the programming on <game or project name> yourself? saw <one f
 
 <what that means for them, as a question, 1 sentence, e.g. how are you splitting gameplay and everything else?>
 
-asking cause I'm a gameplay programmer, 4 yrs in Unreal C++ and Unity C#. did the combat and enemy ai on Son of Thanjai recently
+asking cause I'm a gameplay programmer, 4 yrs in Unreal C++ and <Unity C#, or Godot when the research says the studio builds in Godot>. Worked on Son of Thanjai recently and multiple indie projects prior.
 
-happy to send my portfolio over, no call needed. should i send it to you or someone on your team ?
+happy to send my portfolio over. should i send it to you or someone on your team ?
 
 Best
 Meshak
@@ -43,7 +43,7 @@ what's <studio name> building first? saw the studio got set up this year and <on
 
 are you building it in house or still putting the team together?
 
-asking cause I'm a gameplay programmer, 4 yrs in Unreal C++ and Unity C#. did the combat and enemy ai on Son of Thanjai, and i'd like to be on something from the start
+asking cause I'm a gameplay programmer, 4 yrs in Unreal C++ and <Unity C#, or Godot when the research says the studio builds in Godot>. did the combat and enemy ai on Son of Thanjai, and i'd like to be on something from the start
 
 Happy to send my portfolio over. should i send it to you or someone on your team?
 
