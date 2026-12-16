@@ -74,29 +74,38 @@ test('templates are spread: each new studio gets the least used one it fits', as
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(id => row(id).mail_template), [1, 2, 3, 1, 2, 3]);
 });
 
-test('no recent activity and do-not-send leave the lead in Accepted without a context template', async () => {
+test('no recent activity gets template 3; do-not-send gets none and stays with the owner', async () => {
   const { env, sql, add, row } = fixture();
   add(1); add(2);
   let out = await saveResearch(env, research(1, { verdict: 'no_recent_activity', fits: [], activity: 'Checked the site, Steam, X and LinkedIn. Nothing dated in the last 30 days.' }), sql);
-  assert.equal(out.template, null, 'no generic template in the file yet');
-  assert.match(out.next, /owner/);
+  assert.equal(out.template, 3);
+  assert.match(out.next, /Template 3 was chosen/);
   await assert.rejects(saveResearch(env, research(2, { verdict: 'do_not_send' }), sql), /needs a note/);
   out = await saveResearch(env, research(2, { verdict: 'do_not_send', note: 'Roblox studio' }), sql);
   assert.deepEqual([row(2).mail_status, row(2).research_verdict, row(2).research_note, row(2).mail_template], ['Accepted', 'do_not_send', 'Roblox studio', null]);
-  const draft = { action: 'save_draft', subject: 'question about Studio', body: 'hey there, a real question about what you are building this year.' };
-  await assert.rejects(campaignAct(env, { ...draft, ...lead(1) }, sql), /research saved/);
+  const draft = { action: 'save_draft', subject: 'what is Studio building first?', body: 'hey there, a real question about what you are building this year.' };
   await assert.rejects(campaignAct(env, { ...draft, ...lead(2) }, sql), /research saved/);
   const queue = await campaignQueue(env, { count: 5 }, sql);
-  assert.deepEqual(queue.waiting_on_owner.map(x => [x.id, x.verdict]), [[1, 'no_recent_activity'], [2, 'do_not_send']]);
+  assert.deepEqual(queue.waiting_on_owner.map(x => [x.id, x.verdict]), [[2, 'do_not_send']]);
+  assert.deepEqual(queue.ready_to_draft.map(x => [x.id, x.template]), [[1, 3]]);
+  await campaignAct(env, { ...draft, ...lead(1) }, sql);
+  assert.equal(row(1).mail_status, 'Drafted');
 });
 
-test('with a generic template 4 in the file, a studio with no recent activity gets it and can be drafted', async () => {
-  const { env, sql, add, row } = fixture(`${TEMPLATES}\n\n#Campaign Mail - 4   (nothing recent found)\n\nSubject: <studio name>\n\nhey`);
+test('fallback mails count toward the split, so template 3 is passed over for other studios', async () => {
+  const { env, sql, add, row } = fixture();
+  for (const id of [1, 2, 3, 4]) add(id);
+  for (const id of [1, 2]) await saveResearch(env, research(id, { verdict: 'no_recent_activity', fits: [], activity: 'Nothing dated in the last 30 days anywhere I could reach.' }), sql);
+  for (const id of [3, 4]) await saveResearch(env, research(id, { fits: [1, 2, 3] }), sql);
+  assert.deepEqual([1, 2, 3, 4].map(id => row(id).mail_template), [3, 3, 1, 2]);
+});
+
+test('if template 3 is missing from the file, a studio with no recent activity is left for the owner', async () => {
+  const { env, sql, add } = fixture(TEMPLATES.slice(0, TEMPLATES.indexOf('#Campaign Mail - 3')));
   add(1);
   const out = await saveResearch(env, research(1, { verdict: 'no_recent_activity', fits: [], activity: 'Checked everything reachable. Nothing dated in the last 30 days.' }), sql);
-  assert.equal(out.template, 4);
-  await campaignAct(env, { action: 'save_draft', ...lead(1), subject: 'Studio 1', body: 'hey there, a short honest note about what you are building this year.' }, sql);
-  assert.equal(row(1).mail_status, 'Drafted');
+  assert.equal(out.template, null);
+  assert.match(out.next, /Left in Accepted for the owner/);
 });
 
 test('the queue and the context walk a lead from research to draft', async () => {

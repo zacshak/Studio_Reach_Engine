@@ -889,8 +889,8 @@ function campResearch(x) {
   if (stage !== "Accepted") return x.mail_template ? `<div class="meta">Template ${x.mail_template}</div>` : "";
   if (!x.researched_at) return '<div class="meta">Waiting for research</div>';
   if (x.research_verdict === "do_not_send") return `<div class="note">⚠ Research says do not send: ${escapeHtml(x.research_note || "no reason given")}</div>`;
-  if (x.research_verdict === "no_recent_activity" && !x.mail_template) return '<div class="note">No recent activity found. Needs your decision.</div>';
-  return `<div class="meta">Researched ${escapeHtml(fmtShort(x.researched_at))}${x.mail_template ? ` · template ${x.mail_template}` : ""} · waiting for a draft</div>`;
+  if (!x.mail_template) return '<div class="note">Researched, but no template could be chosen. Needs your decision.</div>';
+  return `<div class="meta">Researched ${escapeHtml(fmtShort(x.researched_at))}${x.research_verdict === "no_recent_activity" ? " · no recent activity" : ""} · template ${x.mail_template} · waiting for a draft</div>`;
 }
 function campRecipients(x) {
   return x.to_email ? `<div class="to">To: ${escapeHtml(x.to_email)}${x.cc_email ? ` · Cc: ${escapeHtml(x.cc_email)}` : ""}</div>` : "";

@@ -13,7 +13,7 @@ import { CampaignRefused } from './campaign.js';
 export const TEMPLATES_KEY = 'campaign_mails.txt';
 export const RESEARCH_FRESH_DAYS = 7;       // a draft needs research no older than this
 export const TEMPLATE_CEILING = 0.4;        // no context template above this share of drafts
-export const FALLBACK_TEMPLATE = 4;         // generic mail for studios with no recent activity
+export const FALLBACK_TEMPLATE = 3;         // a studio with no recent activity gets the "nothing announced yet" mail
 const CONTEXT_TEMPLATES = [1, 2, 3];
 const SECTION = '## Recent activity';
 const FRESH = `researched_at >= datetime('now','-${RESEARCH_FRESH_DAYS} days')`;
@@ -74,7 +74,7 @@ export const PROCEDURE = `Campaign leads are studios found by research, not Stea
 2. If needs_research is true, research the studio now. Look everywhere you can reach: its website and blog, Steam page and news, X, LinkedIn, YouTube, itch.io devlogs, Discord invites, job posts, press. Find what it did in the LAST 30 DAYS and anything that sharpens the picture (team size, who the people are, what they are building, dates).
 3. save_campaign_research with: activity (markdown bullets, each with its date and a source link; say plainly when you found nothing), verdict, fits and note.
    verdict "ok": there is recent activity or enough solid research to write a specific mail.
-   verdict "no_recent_activity": nothing from the last 30 days and nothing specific to open with.
+   verdict "no_recent_activity": nothing from the last 30 days and nothing specific to open with. The studio then gets template 3.
    verdict "do_not_send": the studio is closed, is a Roblox studio, is run by students, is not a game studio, or mailing it would be wrong. Put the reason in note. Never reject the lead yourself.
    fits: every template number the studio honestly qualifies for (1 named game or project and a small team, 2 a specific studio decision to ask about, 3 nothing announced yet).
 4. The reply names the template chosen for the studio. Call get_campaign_context again and write the mail from that template: keep its fixed wording, fill each <...> slot from facts in the write-up, nothing invented. Ask a technical question only when the write-up shows the recipient is a programmer. For a one-person studio, a line offering to send something "to you or someone on your team" becomes "want me to send it over?". No angle brackets may remain.
@@ -159,6 +159,6 @@ export async function saveResearch(env, body, run) {
   if (!rows.length) throw new CampaignRefused('the lead changed state while the research was being saved');
   return { strategy, id, verdict, template,
     next: verdict === 'do_not_send' ? 'Left in Accepted for the owner to decide. Do not draft it.'
-      : template == null ? 'No template for a studio with no recent activity yet. Left in Accepted for the owner.'
+      : template == null ? 'The template for a studio with no recent activity is missing from the templates file. Left in Accepted for the owner.'
       : `Template ${template} was chosen. Call get_campaign_context, then save_campaign_draft.` };
 }
