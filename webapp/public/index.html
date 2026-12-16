@@ -1101,7 +1101,7 @@ function paintCampRows(force = false) {
         : `<span class="pill st-${campStage(x)}">${campStage(x)}</span>`}</td>
       <td><span class="pill ${/^confirmed/i.test(x.status || "") ? "ok" : "check"}">${escapeHtml(x.status || "")}</span></td>
       <td>${x.tracker_match ? `<span class="pill held" title="${escapeHtml(x.tracker_match)}">In Steam tracker</span> ` : ""}${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
-    </tr>`).join("") || '<tr><td colspan="9" class="empty">${campShowRejected ? "No rejected studios." : "No studios match."}</td></tr>';
+    </tr>`).join("") || `<tr><td colspan="9" class="empty">${campShowRejected ? "No rejected studios." : "No studios match."}</td></tr>`;
 }
 function setCampSort(key) {
   if (campSort.key === key) campSort.dir = -campSort.dir; else { campSort.key = key; campSort.dir = 1; }
