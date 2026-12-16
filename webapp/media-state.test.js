@@ -32,7 +32,7 @@ function fixture(fetch, setup) {
 
 test('Home plus the six review views render without socials state or controls', async () => {
   const views = ['pending', 'passed', 'flagged', 'accepted', 'scheduled', 'mail'];
-  assert.deepEqual([...html.matchAll(/data-tab="([^"]+)"/g)].map(match => match[1]), ['home', 'pending', 'passed', 'flagged', 'accepted', 'scheduled', 'replies', 'mail']);
+  assert.deepEqual([...html.matchAll(/data-tab="([^"]+)"/g)].map(match => match[1]), ['home', 'pending', 'passed', 'flagged', 'accepted', 'scheduled', 'replies', 'mail', 'campaign']);
   assert.doesNotMatch(html, /renderSocials|toggleSocials|reqsocial|social-links|social-empty|Fetch requested socials|social research/);
   const buttons = { pending: ['reject', 'triage_pass'], passed: ['flag', 'accept'], flagged: ['reject', 'pass'], accepted: ['reject'], scheduled: ['reject'], mail: ['reject', 'approve'] };
   for (const view of views) {
@@ -656,4 +656,34 @@ test('Replies show each thread\'s review state and sort to-review first; the ope
   run('showReply(8)');
   assert.match(elements.get('#view').innerHTML, /Review: <span class="pill rv-none">Not reviewed<\/span><\/div><\/div>/);
   assert.deepEqual(posted, []);
+});
+
+test('campaign details markdown is escaped, drops front matter, and links only http(s) addresses', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  const out = run(`mdHtml(${JSON.stringify('---\nid: 1\n---\n\n# A <b>Studio</b>\n\n> quote\n\n| Email | Type |\n|---|---|\n| a@b.co | Press |\n\n- Site: https://x.test/a?b=1&c=2.\n- [Game](https://store.test/app/1) and [bad](javascript:alert(1))\n- **Team:** <script>alert(1)</script>\n')})`);
+  assert.doesNotMatch(out, /id: 1|<script|href="javascript/);
+  assert.match(out, /<h1>A &lt;b&gt;Studio&lt;\/b&gt;<\/h1>/);
+  assert.match(out, /<blockquote>quote<\/blockquote>/);
+  assert.match(out, /<thead><tr><th>Email<\/th><th>Type<\/th><\/tr><\/thead><tbody><tr><td>a@b\.co<\/td><td>Press<\/td><\/tr>/);
+  assert.match(out, /<a href="https:\/\/x\.test\/a\?b=1&amp;c=2" target="_blank" rel="noopener">https:\/\/x\.test\/a\?b=1&amp;c=2<\/a>\./);
+  assert.match(out, /<a href="https:\/\/store\.test\/app\/1" target="_blank" rel="noopener">Game<\/a>/);
+  assert.match(out, /<b>Team:<\/b> &lt;script&gt;/);
+});
+
+test('campaign search, filters and sorting narrow and order the leads', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  run(`C = ${JSON.stringify([
+    { strategy: 's18', id: 1, studio: 'Zeta Games', best_email: 'a@zeta.test', state: 'TX', status: 'Confirmed game studio', flags: null, registered_date: '2026-03-01', what_they_make: 'racing game' },
+    { strategy: 's18', id: 2, studio: 'Alpha Works', best_email: 'b@alpha.test', state: 'CA', status: 'Likely studio (check)', flags: 'Already in tracker; Check site before sending', registered_date: null, what_they_make: 'puzzle' },
+    { strategy: 's18', id: 3, studio: 'Mid Studio', best_email: 'c@mid.test', state: 'TX', status: 'Confirmed game studio', flags: 'Check site before sending', registered_date: '2026-09-01', what_they_make: 'racing sim' },
+  ])}`);
+  const ids = () => Array.from(run('campRows().map(x => x.id)'));
+  assert.deepEqual(ids(), [1, 2, 3]);
+  run("campSort.key='studio'"); assert.deepEqual(ids(), [2, 3, 1]);
+  run("campSort.key='registered_date';campSort.dir=-1"); assert.deepEqual(ids(), [3, 1, 2], 'blank dates stay last');
+  run("campSort.key='id';campSort.dir=1;campFilter.q='RACING tx'"); assert.deepEqual(ids(), []);
+  run("campFilter.q='racing'"); assert.deepEqual(ids(), [1, 3]);
+  run("campFilter.q='';campFilter.state='TX';campFilter.flags='any'"); assert.deepEqual(ids(), [3]);
+  run("campFilter.state='';campFilter.flags='none'"); assert.deepEqual(ids(), [1]);
+  run("campFilter.flags='Already in tracker'"); assert.deepEqual(ids(), [2]);
 });
