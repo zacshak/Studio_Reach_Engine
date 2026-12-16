@@ -17,6 +17,7 @@ export const CAMPAIGN_COLUMNS = [
   ['send_token', 'TEXT'], ['send_started_at', 'TEXT'], ['sent_at', 'TEXT'], ['direct_id', 'INTEGER'], ['status_at', 'TEXT'],
   // research before drafting (campaign-work.js): when, what it concluded, and the template chosen
   ['researched_at', 'TEXT'], ['research_verdict', 'TEXT'], ['research_note', 'TEXT'], ['template_fits', 'TEXT'], ['mail_template', 'INTEGER'],
+  ['reject_reason', 'TEXT'],          // why the owner rejected the studio (shown in the Rejected view)
 ];
 const SCHEMAS = [CAMPAIGN_SCHEMA.replace(/, PRIMARY KEY/, `, ${CAMPAIGN_COLUMNS.map(c => c.join(' ')).join(', ')}, PRIMARY KEY`)];
 
@@ -24,7 +25,7 @@ export const CAMPAIGN_FIELDS = ['strategy', 'id', 'studio', 'best_email', 'email
   'what_they_make', 'platforms', 'state', 'registered', 'registered_date', 'steam_game', 'linkedin', 'founders',
   'status', 'flags', 'details_key', 'details_url', 'tracker_match', 'mail_status', 'to_email', 'cc_email',
   'email_issue', 'mail_subject', 'mail_body', 'sender', 'sent_at', 'direct_id', 'status_at', 'researched_at',
-  'research_verdict', 'research_note', 'mail_template'];
+  'research_verdict', 'research_note', 'mail_template', 'reject_reason'];
 const NUMBERS = new Set(['id', 'emails_found', 'direct_id', 'mail_template']);
 
 // replied: the studio answered the sent mail (the reply scan stores it under the key -direct_id)
@@ -79,9 +80,20 @@ export async function campaignAct(env, body, run, { dispatch } = {}) {
   // A studio already in the Steam tracker is only accepted when the request says so.
   const guard = action === 'accept' && body.include_held !== true ? ` AND NOT ${HELD}` : '';
   const clear = to === 'New' || to === 'Rejected' ? ', to_email=NULL, cc_email=NULL' : '';
+  // Reject keeps a reason: the one given, else what research said when it advised against sending.
+  // Restore drops it.
+  let reason = null;
+  if (action === 'reject' && body.reason != null) {
+    if (typeof body.reason !== 'string') throw new CampaignRefused('reason must be text');
+    reason = body.reason.replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+  }
+  const note = action === 'reject'
+    ? ", reject_reason=coalesce(?, CASE WHEN research_verdict='do_not_send' THEN research_note END)"
+    : action === 'restore' ? ', reject_reason=NULL' : '';
   const results = await run(env, keys.map(([strategy, id]) => [
-    `UPDATE research_campaign SET mail_status=?, status_at=CURRENT_TIMESTAMP${clear}
-     WHERE strategy=? AND id=? AND mail_status IN (${marks})${guard} RETURNING id`, to, strategy, id, ...from]));
+    `UPDATE research_campaign SET mail_status=?, status_at=CURRENT_TIMESTAMP${clear}${note}
+     WHERE strategy=? AND id=? AND mail_status IN (${marks})${guard} RETURNING id`,
+    to, ...(action === 'reject' ? [reason] : []), strategy, id, ...from]));
   const moved = [], failed = [];
   keys.forEach(([strategy, id], i) => (results[i].length ? moved : failed).push({ strategy, id }));
   if (action === 'accept' && moved.length) {

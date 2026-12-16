@@ -729,3 +729,19 @@ test('a campaign reload asked for during a running load waits, then loads the ne
   answers.shift()(); await again;
   assert.equal(run('C[0].mail_status'), 'Scheduled');
 });
+
+test('rejected campaign studios are kept out of the table and the tab count, and listed on their own', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  await run('load()');
+  run(`C = ${JSON.stringify([
+    { strategy: 's18', id: 1, studio: 'A', mail_status: 'New' }, { strategy: 's18', id: 2, studio: 'B', mail_status: 'Rejected', reject_reason: 'too big' },
+    { strategy: 's18', id: 3, studio: 'C', mail_status: 'Sent' }, { strategy: 's18', id: 4, studio: 'D', mail_status: 'Rejected' },
+  ])}`);
+  const ids = () => Array.from(run('campRows().map(x => x.id)'));
+  assert.deepEqual(ids(), [1, 3]);
+  run("campShowRejected = true"); assert.deepEqual(ids(), [2, 4]);
+  run("campFilter.q = 'a'"); assert.deepEqual(ids(), [], 'search works inside the rejected list too');
+  run("campFilter.q = ''; campShowRejected = false");
+  assert.match(run('campTiles()'), /<b>2<\/b><span>Rejected<\/span>/);
+  assert.match(run('campTiles()'), /<b>1<\/b><span>Not mailed yet<\/span>/);
+});

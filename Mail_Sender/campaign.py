@@ -65,6 +65,7 @@ LEAD_COLUMNS = (
     # research before drafting (webapp/campaign-work.js)
     ("researched_at", "TEXT"), ("research_verdict", "TEXT"), ("research_note", "TEXT"),
     ("template_fits", "TEXT"), ("mail_template", "INTEGER"),
+    ("reject_reason", "TEXT"),          # why the owner rejected the studio
 )
 EMAIL_COLUMNS = (("verify_result", "TEXT"), ("verify_reason", "TEXT"), ("verified_at", "TEXT"))
 

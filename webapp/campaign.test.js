@@ -129,3 +129,26 @@ test('automatic send starts a run when only campaign mails are approved', async 
   db.exec("UPDATE research_campaign SET mail_status='Sent'");
   assert.equal(await autoSend(env, sql, { now, fetcher }), 'nothing approved');
 });
+
+test('reject keeps a reason (given, or what research said) and restore clears it', async () => {
+  const { sql, add, db } = fixture();
+  add(1); add(2, { mail_status: 'Accepted', research_verdict: 'do_not_send', research_note: 'Address belongs to another studio' });
+  add(3, { mail_status: 'Accepted', research_verdict: 'do_not_send', research_note: 'Closed' }); add(4);
+  const reason = id => db.prepare('SELECT reject_reason, mail_status FROM research_campaign WHERE id=?').get(id);
+  await campaignAct({}, { action: 'reject', leads: [lead(1)], reason: '  too  big\n## heading ' }, sql);
+  assert.deepEqual({ ...reason(1) }, { reject_reason: 'too big ## heading', mail_status: 'Rejected' });
+  await campaignAct({}, { action: 'reject', leads: [lead(2)] }, sql);
+  assert.equal(reason(2).reject_reason, 'Address belongs to another studio', 'the research reason is kept');
+  await campaignAct({}, { action: 'reject', leads: [lead(3)], reason: 'my own reason' }, sql);
+  assert.equal(reason(3).reject_reason, 'my own reason', 'a typed reason wins');
+  await campaignAct({}, { action: 'reject', leads: [lead(4)] }, sql);
+  assert.equal(reason(4).reject_reason, null);
+  await assert.rejects(campaignAct({}, { action: 'reject', leads: [lead(4)], reason: 5 }, sql), /reason must be text/);
+  const { leads } = await campaignList({}, sql);
+  assert.equal(leads.find(l => l.id === 1).reject_reason, 'too big ## heading');
+  await campaignAct({}, { action: 'restore', leads: [lead(1)] }, sql);
+  assert.deepEqual({ ...reason(1) }, { reject_reason: null, mail_status: 'New' });
+  // a reason on any other action is ignored and changes nothing
+  await campaignAct({}, { action: 'accept', leads: [lead(1)], reason: 'x' }, sql, { dispatch: ok });
+  assert.equal(reason(1).reject_reason, null);
+});

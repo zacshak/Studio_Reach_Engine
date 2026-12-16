@@ -130,9 +130,9 @@
   .pill.check { background: #3b2f0b; color: #fde68a; white-space: nowrap; }
   .pill.flag { background: #4a1d1d; color: #fecaca; display: inline-block; margin: 0 .2rem .2rem 0; white-space: nowrap; }
   .ctable td.pick, .ctable th.pick { width: 1.6rem; padding-right: 0; cursor: default; }
-  .cbar button, .cstage button, .ccard .acts button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36;
+  .cbar button, .cstage button, .ccard .acts button, .ctable td button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36;
     border-radius: 8px; padding: .4rem .7rem; cursor: pointer; font: inherit; font-size: .88rem; }
-  .cbar button:hover:not(:disabled), .cstage button:hover:not(:disabled), .ccard .acts button:hover:not(:disabled) { border-color: #3b82f6; }
+  .cbar button:hover:not(:disabled), .cstage button:hover:not(:disabled), .ccard .acts button:hover:not(:disabled), .ctable td button:hover:not(:disabled) { border-color: #3b82f6; }
   .cbar button:disabled, .cstage button:disabled, .ccard .acts button:disabled { opacity: .5; cursor: not-allowed; }
   .cbar button.go, .cstage button.go, .ccard .acts button.go { background: #14532d; border-color: #166534; color: #bbf7d0; }
   .pill.st-New { background: #262b36; color: #c9d1dc; }
@@ -614,7 +614,7 @@ function render() {
     b.classList.toggle("on", t === tab);
     const count = b.querySelector("b");
     // Replies tab: unread replies only, so a new reply stands out
-    if (count) count.textContent = t === "campaign" ? (C ? C.length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
+    if (count) count.textContent = t === "campaign" ? (C ? C.filter((x) => campStage(x) !== "Rejected").length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
   });
   const view = $("#view");
   view.className = tab === "campaign" ? "wide" : "";
@@ -823,6 +823,19 @@ const CAMP_COLS = [["id", "#"], ["studio", "Studio"],
   ["stage", "Mail"], ["status", "Status"], ["flags", "Flags"]];
 const campKey = (x) => `${x.strategy}:${x.id}`;
 let campVersion = 0;          // bumped on every load, so the table repaints when data changes
+let campShowRejected = false; // the table shows either the live studios or only the rejected ones
+function setCampRejected(on) { campShowRejected = on; campFilter.stage = ""; campPicked.clear(); paintCampRows(true); }
+// Rejecting asks for an optional reason. A studio research advised against keeps that reason.
+function campReject(key) {
+  const lead = campLead(key);
+  if (!lead) return;
+  let reason = null;
+  if (lead.research_verdict !== "do_not_send") {
+    reason = typeof prompt === "function" ? prompt(`Reject ${lead.studio}? Reason (optional):`, "") : "";
+    if (reason === null) return;      // cancelled
+  }
+  campAct("reject", [lead], reason ? { reason } : {});
+}
 const campPicked = new Set(); // keys ticked in the table
 let campBusy = false;
 // Where a lead is in the mail flow. "Replied" is a sent mail the studio answered.
@@ -882,7 +895,10 @@ function campAcceptPicked() {
 function campPick(key, on) { if (on) campPicked.add(key); else campPicked.delete(key); paintCampRows(); }
 function campPickShown(on) { for (const x of campShown) if (on && campStage(x) === "New") campPicked.add(campKey(x)); else campPicked.delete(campKey(x)); paintCampRows(true); }
 function campLead(key) { return C?.find((x) => campKey(x) === key); }
-function campDo(action, key, extra) { const lead = campLead(key); if (lead) campAct(action, [lead], extra); }
+function campDo(action, key, extra) {
+  if (action === "reject") { campReject(key); return; }
+  const lead = campLead(key); if (lead) campAct(action, [lead], extra);
+}
 // What research said about a lead, and the template chosen for it.
 function campResearch(x) {
   const stage = campStage(x);
@@ -910,6 +926,7 @@ function paintCampStage() {
   if (stage === "Scheduled") acts.push(b("Unschedule", "unschedule"));
   if (stage === "Rejected") acts.push(b("Restore", "restore"));
   box.innerHTML = `<div class="cstage"><span class="pill st-${stage}">${stage}</span>
+    ${stage === "Rejected" ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}
     ${campHeld(x) ? `<div class="note">⚠ Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}</div>` : ""}
     ${campRecipients(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
     ${x.mail_subject && ["Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced"].includes(stage)
@@ -951,12 +968,13 @@ function campTiles() {
   const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
   for (const x of C) n[campStage(x)]++;
   const tile = (stage, label, go) => `<button class="tile" onclick="${go}"><b>${n[stage]}</b><span>${label}</span></button>`;
-  const table = (stage) => `campFilter.stage='${stage}';openTab('campaign')`;
+  const table = (stage) => `campShowRejected=false;campFilter.stage='${stage}';openTab('campaign')`;
   const cards = (t) => `viewKind.${t}='campaign';openTab('${t}')`;
   return `<h2>Campaign</h2>` + tile("New", "Not mailed yet", table("New")) + tile("Verifying", "Verifying email", cards("accepted")) +
     tile("Accepted", "Accepted", cards("accepted")) + tile("Drafted", "Drafted", cards("mail")) + tile("Scheduled", "Scheduled", cards("scheduled")) +
     (n.Sending ? tile("Sending", "Sending", cards("scheduled")) : "") + tile("Sent", "Sent, no reply", table("Sent")) +
-    tile("Replied", "Replied", table("Replied")) + tile("Bounced", "Bounced", table("Bounced"));
+    tile("Replied", "Replied", table("Replied")) + tile("Bounced", "Bounced", table("Bounced")) +
+    tile("Rejected", "Rejected", "campShowRejected=true;campFilter.stage='';openTab('campaign')");
 }
 // A load asked for while one is running would return the state from before a change just
 // made (an Approve click during the 45 s refresh), so it waits and then loads again.
@@ -986,6 +1004,7 @@ function campRows() {
   const words = campFilter.q.toLowerCase().split(/\s+/).filter(Boolean);
   const rows = C.filter((x) => {
     for (const k of ["strategy", "status", "state", "email_type"]) if (campFilter[k] && x[k] !== campFilter[k]) return false;
+    if ((campStage(x) === "Rejected") !== campShowRejected) return false;
     if (campFilter.stage && campStage(x) !== campFilter.stage) return false;
     if (campFilter.flags === "none" ? x.flags : campFilter.flags === "any" ? !x.flags
       : campFilter.flags && !(x.flags || "").split("; ").includes(campFilter.flags)) return false;
@@ -1023,13 +1042,14 @@ function renderCampaign(view) {
     <div class="cbar">
       <input type="search" placeholder="Search studio, email, game, founder…" aria-label="Search leads"
         value="${escapeHtml(campFilter.q)}" oninput="campFilter.q=this.value;paintCampRows()">
-      ${campOptions("stage", "All mail stages", CAMP_STAGES)}
+      ${campOptions("stage", "All mail stages", CAMP_STAGES.filter((s) => s !== "Rejected"))}
       ${strategies.length > 1 ? campOptions("strategy", "All batches", strategies) : ""}
       ${campOptions("status", "All statuses", uniq("status"))}
       ${campOptions("state", "All states", uniq("state"))}
       ${campOptions("email_type", "All email types", uniq("email_type"))}
       ${campOptions("flags", "Any flags or none", flags, [["none", "No flags"], ["any", "Has a flag"]])}
       <button class="go" id="campAccept" onclick="campAcceptPicked()">✅ Accept selected</button>
+      <button id="campRejectedToggle" onclick="setCampRejected(!campShowRejected)"></button>
       <span class="meta" id="campCount"></span>
     </div>
     <div class="cwrap"><table class="ctable"><thead><tr><th class="pick"><input type="checkbox" id="campAll" aria-label="Select all shown studios that are not mailed yet"
@@ -1043,13 +1063,20 @@ function paintCampRows(force = false) {
   const body = $("#campBody");
   if (!body || !C) return;
   campShown = campRows();
-  const signature = JSON.stringify([campFilter, campSort, campOpen, campVersion, campShown.length, campPicked.size, campBusy]);
+  const signature = JSON.stringify([campFilter, campSort, campOpen, campVersion, campShown.length, campPicked.size, campBusy, campShowRejected]);
   if (!force && signature === campPainted) return;
   campPainted = signature;
-  $("#campCount").textContent = campShown.length === C.length ? `${C.length} studios` : `${campShown.length} of ${C.length} studios`;
+  const rejected = C.filter((x) => campStage(x) === "Rejected").length;
+  const pool = campShowRejected ? rejected : C.length - rejected;
+  const noun = campShowRejected ? "rejected" : "studios";
+  $("#campCount").textContent = campShown.length === pool ? `${pool} ${noun}` : `${campShown.length} of ${pool} ${noun}`;
+  const toggle = $("#campRejectedToggle");
+  if (toggle) { toggle.textContent = campShowRejected ? "← Back to studios" : `🗑 Rejected (${rejected})`; toggle.classList.toggle("go", campShowRejected); }
+  const all = $("#campAll");
+  if (all) all.hidden = campShowRejected;
   const picked = C.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New").length;
   const accept = $("#campAccept");
-  if (accept) { accept.textContent = `✅ Accept selected (${picked})`; accept.disabled = campBusy || !picked; }
+  if (accept) { accept.textContent = `✅ Accept selected (${picked})`; accept.disabled = campBusy || !picked; accept.hidden = campShowRejected; }
   const stageSelect = document.querySelector('select[aria-label="All mail stages"]');
   if (stageSelect && stageSelect.value !== campFilter.stage) stageSelect.value = campFilter.stage;
   document.querySelectorAll(".ctable th[data-k]").forEach((th) => {
@@ -1064,13 +1091,16 @@ function paintCampRows(force = false) {
       <td class="num">${x.id}</td>
       <td class="studio">${escapeHtml(x.studio)}${/^https?:\/\//i.test(x.website || "")
         ? ` <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener" title="Website" onclick="event.stopPropagation()">🔗</a>` : ""}</td>
-      <td class="make">${escapeHtml(x.what_they_make || "")}</td>
+      <td class="make">${escapeHtml(x.what_they_make || "")}${campStage(x) === "Rejected"
+        ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}</td>
       <td>${escapeHtml(x.state || "")}</td>
       <td class="nowrap" title="${escapeHtml(x.registered || "")}">${escapeHtml(x.registered_date || x.registered || "")}</td>
-      <td class="nowrap"><span class="pill st-${campStage(x)}">${campStage(x)}</span></td>
+      <td class="nowrap" ${campStage(x) === "Rejected" ? 'onclick="event.stopPropagation()"' : ""}>${campStage(x) === "Rejected"
+        ? `<button ${campBusy ? "disabled" : ""} onclick="campDo('restore','${escapeHtml(campKey(x))}')">Restore</button>`
+        : `<span class="pill st-${campStage(x)}">${campStage(x)}</span>`}</td>
       <td><span class="pill ${/^confirmed/i.test(x.status || "") ? "ok" : "check"}">${escapeHtml(x.status || "")}</span></td>
       <td>${x.tracker_match ? `<span class="pill held" title="${escapeHtml(x.tracker_match)}">In Steam tracker</span> ` : ""}${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
-    </tr>`).join("") || '<tr><td colspan="9" class="empty">No studios match.</td></tr>';
+    </tr>`).join("") || '<tr><td colspan="9" class="empty">${campShowRejected ? "No rejected studios." : "No studios match."}</td></tr>';
 }
 function setCampSort(key) {
   if (campSort.key === key) campSort.dir = -campSort.dir; else { campSort.key = key; campSort.dir = 1; }
