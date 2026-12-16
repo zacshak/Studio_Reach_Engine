@@ -286,7 +286,7 @@ def run_queue(client, model):
             if n in tally:
                 tally[n] += 1
             continue
-        # pick templates in sequence (1,2,3,4,1,...) by how many we've drafted so far
+        # pick templates in sequence (1,2,3,1,...) by how many we've drafted so far
         n, template = templates[drafted % len(templates)]
         manifest["__template"] = template
         try:
