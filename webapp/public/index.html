@@ -128,7 +128,7 @@
   .ctable td.nowrap { white-space: nowrap; }
   .pill.ok { background: #064e3b; color: #a7f3d0; white-space: nowrap; }
   .pill.check { background: #3b2f0b; color: #fde68a; white-space: nowrap; }
-  .pill.flag { background: #4a1d1d; color: #fecaca; display: inline-block; margin: 0 .2rem .2rem 0; }
+  .pill.flag { background: #4a1d1d; color: #fecaca; display: inline-block; margin: 0 .2rem .2rem 0; white-space: nowrap; }
   #cpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 100vw); z-index: 5; background: #0e1117;
     border-left: 1px solid #262b36; box-shadow: -12px 0 32px #000a; display: flex; flex-direction: column; }
   #cpanel[hidden] { display: none; }
@@ -786,7 +786,7 @@ let campShown = [];           // the filtered, sorted rows currently in the tabl
 const campFilter = { q: "", strategy: "", status: "", state: "", email_type: "", flags: "" };
 const campSort = { key: "id", dir: 1 };
 const campDocs = new Map();   // details_key -> markdown text
-const CAMP_COLS = [["id", "#"], ["studio", "Studio"], ["best_email", "Best email"], ["email_type", "Type"],
+const CAMP_COLS = [["id", "#"], ["studio", "Studio"],
   ["what_they_make", "What they make"], ["state", "State"], ["registered_date", "Registered"],
   ["status", "Status"], ["flags", "Flags"]];
 const campKey = (x) => `${x.strategy}:${x.id}`;
@@ -871,14 +871,12 @@ function paintCampRows(force = false) {
       <td class="num">${x.id}</td>
       <td class="studio">${escapeHtml(x.studio)}${/^https?:\/\//i.test(x.website || "")
         ? ` <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener" title="Website" onclick="event.stopPropagation()">🔗</a>` : ""}</td>
-      <td class="nowrap">${escapeHtml(x.best_email || "")}</td>
-      <td class="nowrap">${escapeHtml(x.email_type || "")}</td>
       <td class="make">${escapeHtml(x.what_they_make || "")}</td>
       <td>${escapeHtml(x.state || "")}</td>
       <td class="nowrap" title="${escapeHtml(x.registered || "")}">${escapeHtml(x.registered_date || x.registered || "")}</td>
       <td><span class="pill ${/^confirmed/i.test(x.status || "") ? "ok" : "check"}">${escapeHtml(x.status || "")}</span></td>
       <td>${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
-    </tr>`).join("") || '<tr><td colspan="9" class="empty">No studios match.</td></tr>';
+    </tr>`).join("") || '<tr><td colspan="7" class="empty">No studios match.</td></tr>';
 }
 function setCampSort(key) {
   if (campSort.key === key) campSort.dir = -campSort.dir; else { campSort.key = key; campSort.dir = 1; }
