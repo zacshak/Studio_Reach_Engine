@@ -249,6 +249,16 @@ class Send(CampaignCase):
         self.assertEqual(waits, [10, 100])
         self.assertEqual([m["sender"] for m in fake.sent][:2], ["a@mail.co", "b@mail.co"])
 
+    def test_the_first_mail_after_the_steam_send_keeps_the_full_gap(self):
+        for i in (1, 2):
+            self.scheduled(i, f"a{i}@x.co")
+        fake = Fake([account("a@mail.co", 5), account("b@mail.co", 5)])
+        fake.MIN_GAP = fake.MAX_GAP = 100
+        fake.SPACING_MIN = fake.SPACING_MAX = 10
+        waits = []
+        campaign.send(mailer=fake, sleep=waits.append, wait_first=True)
+        self.assertEqual(waits, [100, 10])
+
     def test_an_empty_draft_goes_back_to_accepted(self):
         self.scheduled(1, "a1@x.co")
         with closing(pipeline._rw()) as conn:

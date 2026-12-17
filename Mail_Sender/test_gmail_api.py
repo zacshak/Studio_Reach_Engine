@@ -218,6 +218,8 @@ class SendTest(unittest.TestCase):
         with patch.object(gmail_api, "find_sent", return_value=None) as find:
             self.assertEqual(gmail_api.send(WS, msg, sleep=self.sleep)["id"], "2")
         self.assertEqual(find.call_count, 1)
+        # Sent is searched only after a settle wait, so a mail that did go out is found
+        self.assertEqual(self.sleep.call_args_list[0].args[0], gmail_api.SENT_SETTLE_SECONDS)
 
     def test_5xx_until_the_limit_is_uncertain_not_resent_blindly(self):
         req = Request(*[http_error(500)] * (gmail_api.RETRIES + 1))
