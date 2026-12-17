@@ -21,6 +21,7 @@ A campaign lead moves through the same states as a game, kept on its own row:
 """
 import faulthandler
 import json
+import math
 import os
 import random
 import smtplib
@@ -29,6 +30,7 @@ import time
 import traceback
 import uuid
 from contextlib import closing, suppress
+from datetime import datetime, timezone
 from email.utils import make_msgid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -383,26 +385,112 @@ def deliver(lead, account, mailer):
     return "sent"
 
 
+def _stuck_rows():
+    with closing(pipeline._ro()) as conn:
+        return conn.execute(
+            "SELECT strategy, id, to_email, sender, message_id, send_token, send_started_at, mail_subject "
+            "FROM research_campaign WHERE mail_status='Sending' ORDER BY strategy, id").fetchall()
+
+
+def _found_in_sent(mailer, account, to, message_id, started, subject):
+    """True only on positive proof in the sender's Sent folder. Absence proves nothing."""
+    if account.gmail:
+        gmail = mailer.gmail_api
+        if message_id and gmail.find_message_id(account.email, message_id):
+            return True
+        if to and started:
+            since = datetime.strptime(started[:19], "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=timezone.utc).timestamp() - 60
+            return bool(gmail.find_sent(account.email, to, since, subject=subject))
+        return False
+    if not (to and message_id and started):
+        return False
+    imap = mailer._open_sent(account)
+    try:
+        typ, data = imap.search(None, "TO", f'"{to}"', "SINCE", mailer._imap_since(started))
+        return typ == "OK" and bool(data) and mailer._has_message_id(imap, data[0].split(), message_id)
+    finally:
+        with suppress(Exception):
+            imap.logout()
+
+
+def reconcile_sending(mailer, mailboxes):
+    """Campaign mails left in Sending by an earlier run (the connection dropped before the
+    send was confirmed). One found in its sender's Sent folder becomes Sent; the rest stay in
+    Sending for review and are never resent. Returns how many still need review."""
+    rows = _stuck_rows()
+    if not rows:
+        return 0
+    by_email = {m.email.lower(): m for m in mailboxes}
+    remaining = 0
+    for strategy, lead_id, to, sender, message_id, token, started, subject in rows:
+        name = f"{strategy}:{lead_id}"
+        account = by_email.get((sender or "").lower())
+        found = False
+        if account is not None:
+            try:
+                found = _found_in_sent(mailer, account, to, message_id, started, subject)
+            except Exception as exc:
+                print(f"WARN {name}: Sent check failed for {account.email}: {exc}")
+        if found and _persist(mark_sent, strategy, lead_id, token=token):
+            print(f"RECOVERED {name}: found in {account.email} Sent, marked Sent")
+            continue
+        remaining += 1
+        print(f"::warning::{name} is still in Sending (sender {sender or 'unknown'}): it was not found "
+              "in Sent. Check that mailbox, then run campaign.py --resolve-sending "
+              f"{strategy} {lead_id} sent|retry.")
+    return remaining
+
+
+def _pace(account, last_used, mailer, now):
+    """Seconds to wait before this account sends. Each mailbox keeps MIN_GAP..MAX_GAP
+    (2-4 min) between its own mails, and any two mails are at least SPACING_MIN..SPACING_MAX
+    apart, so rotating across many mailboxes no longer waits 2-4 min per mail overall."""
+    spacing = random.randint(getattr(mailer, "SPACING_MIN", mailer.MIN_GAP),
+                             getattr(mailer, "SPACING_MAX", mailer.MAX_GAP))
+    last = last_used.get(account.email)
+    if last is None:
+        return spacing
+    own = random.randint(mailer.MIN_GAP, mailer.MAX_GAP) - (now - last)
+    return max(spacing, int(math.ceil(own)))
+
+
+def _pick_ready(mailer, senders, counts, last_used, now):
+    """Prefer a mailbox whose own 2-4 min gap has passed; else any with room."""
+    ready = [a for a in senders
+             if a.email not in last_used or now - last_used[a.email] >= mailer.MIN_GAP]
+    return mailer._pick_sender(ready, counts) or mailer._pick_sender(senders, counts)
+
+
+MAX_UNCERTAIN_PER_RUN = 3     # repeated dropped connections end the run
+
+
 def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, mailer=None,
          sleep=time.sleep):
     """Send approved campaign mails with the room the Steam send left in the account caps."""
     if mailer is None:
         import mailer
-    stats = dict(sent=0, skipped=0, rejected=0, deferred=0, uncertain=0, accepted_unrecorded=0)
+    stats = dict(sent=0, skipped=0, rejected=0, deferred=0, uncertain=0, accepted_unrecorded=0,
+                 needs_review=0)
     leads = scheduled_leads()
-    stuck = sum(sending_now().values())
-    if stuck:
-        print(f"{stuck} campaign mail(s) are in Sending from an earlier run and need resolving "
-              "(--resolve-sending).")
-        stats["uncertain"] += stuck
+    accounts = None
+    if _stuck_rows():
+        # Left in Sending by an earlier run. Checked against Sent instead of failing every run;
+        # only a mail that is still unproven is reported (as a warning), and it is never resent.
+        if dry_run:
+            stats["needs_review"] = len(_stuck_rows())
+        else:
+            accounts = mailer.load_accounts(record=False)
+            stats["needs_review"] = reconcile_sending(mailer, accounts[1])
     print(f"campaign scheduled: {len(leads)}{' (DRY RUN)' if dry_run else ''}")
     if not leads or limit == 0:
         return stats
-    senders, _mailboxes = mailer.load_accounts(record=False)
+    senders, _mailboxes = accounts or mailer.load_accounts(record=False)
     if not senders:
         print("No sending account is ready; campaign mails stay Scheduled.")
         return stats
     attempted = wait_first
+    last_used = {}
     for lead in leads:
         if limit is not None and stats["sent"] >= limit:
             break
@@ -428,17 +516,18 @@ def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, 
         if time.monotonic() + 120 >= deadline:
             print("Runner time budget reached. Remaining campaign mails stay Scheduled.")
             break
-        account = mailer._pick_sender(senders, sent_counts())
+        account = _pick_ready(mailer, senders, sent_counts(), last_used, time.monotonic())
         if account is None:
             print("All sending accounts reached their 24h caps. Remaining campaign mails stay Scheduled.")
             break
         if attempted:
-            gap = random.randint(mailer.MIN_GAP, mailer.MAX_GAP)
+            gap = _pace(account, last_used, mailer, time.monotonic())
             if time.monotonic() + gap + 120 >= deadline:
                 break
             print(f"    waiting {gap}s before next…")
             sleep(gap)
         attempted = True
+        last_used[account.email] = time.monotonic()
         watchdog = getattr(mailer, "MAIL_WATCHDOG_SECONDS", 0)
         if watchdog:      # a hung database call ends the run instead of freezing it for hours
             faulthandler.dump_traceback_later(watchdog, exit=True)
@@ -455,7 +544,16 @@ def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, 
                 print("No sending account left for this run. Remaining campaign mails stay Scheduled.")
                 break
         if outcome == "uncertain":
-            break
+            # The mail stays in Sending and is never resent; the next run checks Sent for it.
+            # Its mailbox sits out the rest of this run and the other mailboxes carry on.
+            if stats["uncertain"] >= MAX_UNCERTAIN_PER_RUN:
+                print("Too many unconfirmed sends this run. Remaining campaign mails stay Scheduled.")
+                break
+            senders = [a for a in senders if a is not account]
+            if not senders:
+                print("No sending account left for this run. Remaining campaign mails stay Scheduled.")
+                break
+            print(f"Dropped {account.email} for this run; continuing with the other accounts.")
     return stats
 
 

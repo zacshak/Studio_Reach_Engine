@@ -12,6 +12,7 @@ import json
 import os
 import random
 import socket
+import ssl
 import sys
 import time
 from email.message import EmailMessage
@@ -140,6 +141,10 @@ def _retryable(exc):
     if isinstance(exc, HttpError):
         status = _status(exc)
         return status == 429 or status >= 500 or (status == 403 and _reason(exc) in RATE_REASONS)
+    if isinstance(exc, ssl.SSLError):
+        # A dropped TLS connection (e.g. UNEXPECTED_EOF_WHILE_READING on a reused keep-alive
+        # socket) is a network error. A certificate failure is not, and is never retried.
+        return not isinstance(exc, ssl.SSLCertVerificationError)
     return isinstance(exc, (TransportError, socket.timeout, ConnectionError, TimeoutError))
 
 

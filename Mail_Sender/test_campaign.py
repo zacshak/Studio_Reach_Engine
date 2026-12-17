@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import campaign
 import mailer
@@ -180,6 +180,74 @@ class Send(CampaignCase):
         self.assertEqual([self.row(i, "mail_status")[0] for i in (1, 2)], ["Sending", "Scheduled"])
         campaign.resolve_sending("strategy18", 1, "retry")
         self.assertEqual(self.row(1, "mail_status")[0], "Scheduled")
+
+    def test_a_dropped_connection_benches_that_mailbox_and_the_others_carry_on(self):
+        for i in (1, 2, 3):
+            self.scheduled(i, f"a{i}@x.co")
+
+        class Flaky(Fake):
+            def _send(self, user, *args, **kwargs):
+                if user == "bad@mail.co":
+                    raise OSError("connection dropped")
+                return super()._send(user, *args, **kwargs)
+
+        fake = Flaky([account("bad@mail.co", 20), account("good@mail.co", 5)])
+        stats = self.send(fake)
+        self.assertEqual((stats["uncertain"], stats["sent"]), (1, 2))
+        self.assertEqual({m["sender"] for m in fake.sent}, {"good@mail.co"})
+        self.assertEqual([self.row(i, "mail_status")[0] for i in (1, 2, 3)], ["Sending", "Sent", "Sent"])
+
+    def test_repeated_dropped_connections_end_the_run(self):
+        for i in range(1, 6):
+            self.scheduled(i, f"a{i}@x.co")
+        accounts = [account(f"m{i}@mail.co", 5) for i in range(5)]
+        stats = self.send(Fake(accounts, fail=OSError("down")))
+        self.assertEqual(stats["uncertain"], campaign.MAX_UNCERTAIN_PER_RUN)
+        self.assertEqual(self.row(5, "mail_status")[0], "Scheduled")
+
+    def stuck(self, lead_id, to, sender, message_id):
+        self.scheduled(lead_id, to)
+        lead = dict(strategy="strategy18", id=lead_id, to=to, cc=None, subject=f"Hi {lead_id}", body="Body")
+        self.assertTrue(campaign.claim(lead, token="tok", message_id=message_id, sender=sender))
+
+    def gmail_fake(self, accounts, found_id=None, found_sent=None):
+        fake = Fake(accounts)
+        fake.gmail_api = Mock(find_message_id=Mock(return_value=found_id),
+                              find_sent=Mock(return_value=found_sent))
+        return fake
+
+    def test_a_mail_stuck_in_sending_found_in_sent_is_marked_sent_without_failing_the_run(self):
+        ws = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
+        self.stuck(1, "a1@x.co", "me@thaswin.com", "<ours@thaswin.com>")
+        fake = self.gmail_fake([ws], found_id={"id": "g1"})
+        stats = self.send(fake)
+        self.assertEqual((stats["uncertain"], stats["needs_review"]), (0, 0))
+        self.assertEqual(self.row(1, "mail_status")[0], "Sent")
+        self.assertEqual(fake.sent, [])
+        fake.gmail_api.find_message_id.assert_called_with("me@thaswin.com", "<ours@thaswin.com>")
+
+    def test_a_mail_stuck_in_sending_not_in_sent_is_left_for_review_and_never_resent(self):
+        ws = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
+        self.stuck(1, "a1@x.co", "me@thaswin.com", "<ours@thaswin.com>")
+        fake = self.gmail_fake([ws])
+        stats = self.send(fake)
+        self.assertEqual((stats["uncertain"], stats["needs_review"]), (0, 1))
+        self.assertEqual(self.row(1, "mail_status")[0], "Sending")
+        self.assertEqual(fake.gmail_api.find_sent.call_args.args[1], "a1@x.co")
+
+    def test_each_mailbox_keeps_its_own_gap_and_mails_rotate_with_a_short_spacing(self):
+        for i in (1, 2, 3):
+            self.scheduled(i, f"a{i}@x.co")
+        fake = Fake([account("a@mail.co", 5), account("b@mail.co", 5)])
+        fake.MIN_GAP = fake.MAX_GAP = 100
+        fake.SPACING_MIN = fake.SPACING_MAX = 10
+        waits = []
+        stats = campaign.send(mailer=fake, sleep=waits.append)
+        self.assertEqual(stats["sent"], 3)
+        # second mail: the other mailbox, after the short spacing; third: a mailbox must
+        # wait out its own gap (time does not pass in this test)
+        self.assertEqual(waits, [10, 100])
+        self.assertEqual([m["sender"] for m in fake.sent][:2], ["a@mail.co", "b@mail.co"])
 
     def test_an_empty_draft_goes_back_to_accepted(self):
         self.scheduled(1, "a1@x.co")

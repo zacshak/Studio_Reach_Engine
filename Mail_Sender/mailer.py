@@ -59,6 +59,9 @@ SENDER_NAME = "Meshak"              # the From display name
 SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 587
 IMAP_HOST = "imap.gmail.com"
 MIN_GAP, MAX_GAP = 120, 240        # 2–4 min between sends, randomized
+# Campaign send: MIN_GAP..MAX_GAP is kept per mailbox; across the rotation of mailboxes any
+# two mails are at least SPACING_MIN..SPACING_MAX seconds apart.
+SPACING_MIN, SPACING_MAX = 20, 45
 SMTP_RETRY_DELAYS = (300, 900)     # explicit temporary rejections only, not a send-count cap
 # libsql (0.1.11, latest) has no network timeout and holds the GIL while it waits, so an
 # unanswered Turso request froze a send run for hours (2026-12-10, inside claim_mail).
@@ -506,6 +509,30 @@ def _reconcile_gmail(account, pending, remaining):
                     print(f"WARN {appid}: recovered Sent, but media cleanup failed: {exc}")
 
 
+def _open_sent(account):
+    """Log in to the account's IMAP and select its Sent folder read-only. Caller logs out."""
+    imap = imaplib.IMAP4_SSL(account.imap or IMAP_HOST, timeout=30)
+    try:
+        account.imap_login(imap)
+        typ, folders = imap.list()
+        if typ != "OK":
+            raise RuntimeError("cannot list Gmail mailboxes")
+        sent_folder = '"[Gmail]/Sent Mail"'
+        for folder in folders or []:
+            match = re.match(rb'\([^)]*\\Sent\b[^)]*\)\s+(?:"[^"]*"|NIL)\s+(.+)',
+                             folder or b"", re.IGNORECASE)
+            if match:
+                sent_folder = match.group(1).decode("ascii")
+                break
+        if imap.select(sent_folder, readonly=True)[0] != "OK":
+            raise RuntimeError("cannot open Gmail Sent")
+    except BaseException:
+        with suppress(Exception):
+            imap.logout()
+        raise
+    return imap
+
+
 def _imap_since(started_at):
     """IMAP SINCE date (a day early, so time zones never cut off the right message)."""
     started = datetime.strptime(started_at[:19], "%Y-%m-%d %H:%M:%S")
@@ -535,20 +562,7 @@ def _reconcile_mailbox(account, pending, remaining):
         return
     imap = None
     try:
-        imap = imaplib.IMAP4_SSL(account.imap or IMAP_HOST, timeout=30)
-        account.imap_login(imap)
-        typ, folders = imap.list()
-        if typ != "OK":
-            raise RuntimeError("cannot list Gmail mailboxes")
-        sent_folder = '"[Gmail]/Sent Mail"'
-        for folder in folders or []:
-            match = re.match(rb'\([^)]*\\Sent\b[^)]*\)\s+(?:"[^"]*"|NIL)\s+(.+)',
-                             folder or b"", re.IGNORECASE)
-            if match:
-                sent_folder = match.group(1).decode("ascii")
-                break
-        if imap.select(sent_folder, readonly=True)[0] != "OK":
-            raise RuntimeError("cannot open Gmail Sent")
+        imap = _open_sent(account)
         recipients = dict(pipeline.mail_status_emails("Sending"))
         for appid in pending:
             stored = pipeline.get_send_attempt(appid)
