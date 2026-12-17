@@ -235,7 +235,9 @@ nothing needs to be open. Only approved mails are sent. Set the worker variable
 `AUTO_SEND=off` to disable it.
 
 **Manual:** the **📨 Send scheduled mails** button (Home or Mail view) → fires `send.yml`.
-The run works through the `Scheduled` rows **one at a time**, paced 2–4 min apart. For
+The run works through the `Scheduled` rows **one at a time**. Steam mails are paced 2–4 min
+apart. Campaign mails keep 2–4 min between two mails from the *same* mailbox and rotate
+across the mailboxes 20–45 s apart, so more mailboxes means faster sending. For
 each row it reads the draft from the R2 manifest (the address was verified at Accept; there
 is no second check here, and a dead address found later is caught by the nightly bounce
 scan), then claims that single row `Scheduled → Sending` just before SMTP submission and flips it
@@ -271,6 +273,13 @@ Temporary SMTP rejections (4xx) return the row to `Scheduled` and retry after 5 
 15 minutes. If both retries fail, it stays `Scheduled` for a later run. A permanent
 message/recipient rejection returns it to `Drafted` for review. Authentication or
 sender setup errors stop the batch without leaving the current row in `Sending`.
+
+A campaign mail whose send could not be confirmed (for example the connection to Google
+dropped mid-send) stays in `Sending` and is never resent; its mailbox sits out the rest of
+the run and the other mailboxes carry on (three such mails end the run). At the start of
+the next run each campaign mail left in `Sending` is looked up in its sender's Sent folder:
+found means `Sent`; not found leaves it in `Sending` with a warning on the run, for
+`campaign.py --resolve-sending`. It no longer fails every later run.
 
 Every claimed send records an ownership token and Message-ID in `mail_send_attempt`.
 If SMTP acceptance is uncertain or Sent cannot be recorded, media is retained and the

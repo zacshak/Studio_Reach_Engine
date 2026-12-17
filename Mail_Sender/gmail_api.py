@@ -12,6 +12,7 @@ import json
 import os
 import random
 import socket
+import ssl
 import sys
 import time
 from email.message import EmailMessage
@@ -24,6 +25,7 @@ GMAIL_API, APP_PASSWORD = "gmail_api", "app_password"
 BACKENDS = (GMAIL_API, APP_PASSWORD)
 RETRIES = 5                        # for 429 / 5xx / network errors
 BACKOFF_MAX = 60
+SENT_SETTLE_SECONDS = 15            # wait before searching Sent after an unanswered send
 RATE_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded",
                 "quotaExceeded", "backendError"}
 
@@ -140,6 +142,10 @@ def _retryable(exc):
     if isinstance(exc, HttpError):
         status = _status(exc)
         return status == 429 or status >= 500 or (status == 403 and _reason(exc) in RATE_REASONS)
+    if isinstance(exc, ssl.SSLError):
+        # A dropped TLS connection (e.g. UNEXPECTED_EOF_WHILE_READING on a reused keep-alive
+        # socket) is a network error. A certificate failure is not, and is never retried.
+        return not isinstance(exc, ssl.SSLCertVerificationError)
     return isinstance(exc, (TransportError, socket.timeout, ConnectionError, TimeoutError))
 
 
@@ -218,6 +224,7 @@ def send(mailbox, msg, *, thread_id=None, sleep=time.sleep):
             refused = isinstance(exc, HttpError) and (
                 _status(exc) == 429 or _reason(exc) in RATE_REASONS - {"backendError"})
             if not refused and to:
+                sleep(SENT_SETTLE_SECONDS)   # let a mail that did go out show up in Sent first
                 found = find_sent(mailbox, to, started - 60, subject=str(msg["Subject"] or ""))
                 if found:
                     return _with_message_id(mailbox, found)

@@ -122,6 +122,16 @@ class CallTest(unittest.TestCase):
         self.assertEqual(req.calls, 3)
         self.assertEqual(self.sleep.call_count, 2)
 
+    def test_a_dropped_tls_connection_is_retried_but_a_bad_certificate_is_not(self):
+        import ssl
+        req = Request(ssl.SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING"), {"ok": 1})
+        self.assertEqual(gmail_api.execute(WS, req, sleep=self.sleep), {"ok": 1})
+        self.assertEqual(req.calls, 2)
+        req = Request(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            gmail_api.execute(WS, req, sleep=self.sleep)
+        self.assertEqual(req.calls, 1)
+
     def test_retries_stop_after_the_limit(self):
         req = Request(*[http_error(500)] * (gmail_api.RETRIES + 1))
         with self.assertRaises(HttpError):
@@ -199,6 +209,17 @@ class SendTest(unittest.TestCase):
                              {"id": "9", "threadId": "t", "messageId": "<real@mail.gmail.com>"})
         self.assertEqual(find.call_args.args[:2], (WS, "x@example.com"))
         self.assertEqual(find.call_args.kwargs["subject"], "S")
+
+    def test_a_dropped_tls_connection_checks_sent_before_resending(self):
+        import ssl
+        self.service.users().messages().send.return_value = Request(
+            ssl.SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING"), {"id": "2", "threadId": "t"})
+        msg = gmail_api.build_message(WS, "x@example.com", "S", "B")
+        with patch.object(gmail_api, "find_sent", return_value=None) as find:
+            self.assertEqual(gmail_api.send(WS, msg, sleep=self.sleep)["id"], "2")
+        self.assertEqual(find.call_count, 1)
+        # Sent is searched only after a settle wait, so a mail that did go out is found
+        self.assertEqual(self.sleep.call_args_list[0].args[0], gmail_api.SENT_SETTLE_SECONDS)
 
     def test_5xx_until_the_limit_is_uncertain_not_resent_blindly(self):
         req = Request(*[http_error(500)] * (gmail_api.RETRIES + 1))
