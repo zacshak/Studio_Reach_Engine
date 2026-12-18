@@ -5,7 +5,9 @@ handling was first switched on are processed (pipeline.bounce_since), and each b
 message is handled once (mail_bounce_log).
 
 Only a permanent "this mailbox / domain does not exist" failure counts (DSN status 5.1.x
-or 5.2.1, or that wording). Spam/policy blocks, full mailboxes, server misconfiguration
+or 5.2.1, or that wording), plus Google Groups refusing outside senders ("the group you
+tried to contact ... may not exist, or you may not have permission to post"), since that
+address never takes our mail. Spam/policy blocks, full mailboxes, server misconfiguration
 and delay notices are logged and ignored: the address itself may be fine.
 
 For a dead address on a Sent game:
@@ -56,6 +58,11 @@ _ADDR = re.compile(r"[^\s<>;,\"']+@[^\s<>;,\"']+\.[A-Za-z]{2,}")
 DEAD_STATUSES = {"5.1.0", "5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10", "5.2.1"}
 # Gmail's own human-readable wording for the two dead-address cases.
 _GMAIL_DEAD = re.compile(r"address couldn.t be found|domain .{1,253} couldn.t be found", re.I)
+# Google Groups refusing an outside sender: "the group you tried to contact (support) may not
+# exist, or you may not have permission to post messages to the group". Either way the address
+# never takes our mail, so it counts as dead. Matched only as this exact pairing of phrases.
+_GROUP_BLOCKED = re.compile(r"group you tried to contact\b.{0,120}?may not exist,? or you may not "
+                            r"have permission to post", re.I | re.S)
 
 
 def _text(part):
@@ -95,11 +102,14 @@ def failures(msg):
 
 
 def is_dead(status, diagnostic, action, body=""):
-    """True only for a permanent failure that says the address/domain does not exist."""
+    """True only for a permanent failure that says the address/domain does not exist, or a
+    Google Groups refusal of outside senders (that address never takes our mail)."""
     if action and action != "failed":
         return False  # delayed / relayed / delivered notices
     if status and not status.startswith("5."):
         return False
+    if _GROUP_BLOCKED.search(" ".join((body or "").split())):
+        return True
     if status in DEAD_STATUSES:
         return True
     code = _CODE.search(diagnostic or "")

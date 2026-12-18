@@ -94,6 +94,44 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(self.check(blocked), [("y@studio.test", False)])
 
 
+GROUP_TEXT = ("Hello me@example.com,\n\nWe're writing to let you know that the group you tried to contact "
+              "(support) may not exist, or you may not have permission to post messages to the group. "
+              "A few more details on why you weren't able to post:\n\n * You might have spelled or "
+              "formatted the group name incorrectly.\n * The owner of the group may have removed this group.")
+
+
+class GoogleGroupsTest(unittest.TestCase):
+    def check(self, raw):
+        msg = parse(raw)
+        body = bounces._body(msg)
+        return [(r, bounces.is_dead(s, d, a, body)) for r, s, d, a in bounces.failures(msg)]
+
+    def test_a_group_refusing_outside_senders_is_a_dead_address(self):
+        raw = gmail_text_only("support@studio.test", GROUP_TEXT)
+        self.assertEqual(self.check(raw), [("support@studio.test", True)])
+
+    def test_the_wording_still_matches_when_wrapped_over_lines(self):
+        wrapped = GROUP_TEXT.replace("contact (support) may", "contact\n(support) may").replace(
+            "you may not have", "you may\nnot have")
+        self.assertEqual(self.check(gmail_text_only("support@studio.test", wrapped)),
+                         [("support@studio.test", True)])
+
+    def test_with_a_permanent_status_it_counts_and_with_a_temporary_or_delay_it_does_not(self):
+        self.assertEqual(self.check(dsn("g@x.test", "5.7.0", "550 5.7.0 group", text=GROUP_TEXT)),
+                         [("g@x.test", True)])
+        self.assertEqual(self.check(dsn("g@x.test", "4.7.0", "450 4.7.0 group", text=GROUP_TEXT)),
+                         [("g@x.test", False)])
+        self.assertEqual(self.check(dsn("g@x.test", "4.4.1", "timeout", action="delayed", text=GROUP_TEXT)),
+                         [("g@x.test", False)])
+
+    def test_other_permission_or_policy_wording_is_still_ignored(self):
+        for body in ("You may not have permission to post to this mailing list. 550 5.7.1",
+                     "Message rejected: the group may not exist. Try again later.",
+                     "Message blocked. 550 5.7.1 Service unavailable, client host blocked"):
+            with self.subTest(body=body):
+                self.assertEqual(self.check(gmail_text_only("p@x.test", body)), [("p@x.test", False)])
+
+
 class ProcessTest(unittest.TestCase):
     def run_process(self, raws, sent, apply=True):
         msgs = [(bounces.message_key(parse(r), r), parse(r), r) for r in raws]
@@ -140,6 +178,15 @@ class ProcessTest(unittest.TestCase):
         self.assertEqual((calls["reject"], calls["cache"], calls["log"]), ([], [], []))
         self.assertEqual(stats["no_mail"], 1)
 
+
+    def test_a_google_groups_refusal_clears_the_steam_address(self):
+        sent = [(7, "support@studio.test", "seeded"), (8, "ok@fine.test", "seeded")]
+        stats, calls = self.run_process(
+            [gmail_text_only("support@studio.test", GROUP_TEXT),
+             gmail_text_only("ok@fine.test", "Message blocked. 550 5.7.1 policy")], sent)
+        self.assertEqual([a for a, _ in calls["reject"]], [7])
+        self.assertEqual((stats["no_mail"], stats["ignored"]), (1, 1))
+        self.assertEqual(calls["cache"], [("support@studio.test", "invalid")])
 
 if __name__ == "__main__":
     unittest.main()
