@@ -1470,6 +1470,91 @@ def reject_email(appid, *, expected_email, reason, source, from_statuses,
     return outcome if row else None
 
 
+def _table_exists(conn, name):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (name,)).fetchone() is not None
+
+
+def previous_mail_to(email, *, appid=None):
+    """One mail per address: a short note naming an earlier mail to `email`, or None.
+
+    Looks at Steam games that were sent (or are being sent), research-campaign mails (To or
+    Cc) and direct outreach. `appid` is the game asking, so it never matches itself."""
+    key = normalize_email(email).casefold()
+    if not key:
+        return None
+    _ensure()
+    with closing(_ro()) as conn:
+        for other, name, status, sent_at, raw in conn.execute(
+                "SELECT appid, game_name, Mail_status, sent_at, emails FROM scrape_tracker "
+                "WHERE Mail_status IN ('Sending','Sent','Replied') AND appid IS NOT ? "
+                "AND instr(lower(emails), ?) > 0 ORDER BY sent_at, appid", (appid, key)):
+            if normalize_email(raw).casefold() == key:
+                when = f", {str(sent_at)[:10]}" if sent_at else ""
+                return f"{name or 'a game'} (appid {other}, {status}{when})"
+        if _table_exists(conn, "research_campaign"):
+            row = conn.execute(
+                "SELECT studio, mail_status, sent_at FROM research_campaign "
+                "WHERE mail_status IN ('Sending','Sent','Bounced') "
+                "AND (lower(trim(to_email))=? OR lower(trim(cc_email))=?) ORDER BY sent_at LIMIT 1",
+                (key, key)).fetchone()
+            if row:
+                return f"the {row[0]} campaign mail ({row[1]}{', ' + str(row[2])[:10] if row[2] else ''})"
+        if _table_exists(conn, "direct_outreach"):
+            row = conn.execute(
+                "SELECT studio, campaign, sent_at FROM direct_outreach WHERE lower(trim(email))=? "
+                "ORDER BY sent_at LIMIT 1", (key,)).fetchone()
+            if row:
+                return f"the {row[1] or 'direct'} mail to {row[0]}{' (' + str(row[2])[:10] + ')' if row[2] else ''}"
+    return None
+
+
+def sent_control(sender):
+    """(to, Message-ID, started 'YYYY-MM-DD HH:MM:SS') of the latest mail this mailbox is
+    known to have sent (a Steam game marked Sent/Replied, or a campaign/direct mail), or None.
+    Before a missing mail is treated as never sent, the same Sent search must find this one:
+    that proves the search works for this mailbox right now."""
+    key = (sender or "").strip().casefold()
+    if not key:
+        return None
+    _ensure()
+    best = None
+    with closing(_ro()) as conn:
+        row = conn.execute(
+            "SELECT s.emails, a.message_id, a.started_at FROM mail_send_attempt a "
+            "JOIN scrape_tracker s ON s.appid=a.appid WHERE s.Mail_status IN ('Sent','Replied') "
+            "AND lower(a.sender)=? AND a.message_id IS NOT NULL AND a.message_id!='' "
+            "AND a.started_at IS NOT NULL ORDER BY a.started_at DESC LIMIT 1", (key,)).fetchone()
+        if row and normalize_email(row[0]):
+            best = (normalize_email(row[0]), row[1], str(row[2])[:19])
+        if _table_exists(conn, "direct_outreach"):
+            row = conn.execute(
+                "SELECT email, message_id, sent_at FROM direct_outreach WHERE lower(mailbox)=? "
+                "AND message_id IS NOT NULL AND message_id!='' AND sent_at IS NOT NULL "
+                "ORDER BY sent_at DESC LIMIT 1", (key,)).fetchone()
+            if row and normalize_email(row[0]) and (best is None or str(row[2])[:19] > best[2]):
+                best = (normalize_email(row[0]), row[1], str(row[2])[:19])
+    return best
+
+
+def hold_duplicate(appid, *, expected_email, previous, from_statuses):
+    """A game whose address was already mailed goes back to Triaged (or Pending) with its
+    email kept and email_issue saying where it was mailed, so it is never mailed again.
+    Returns True when the row moved."""
+    statuses = tuple(from_statuses)
+    placeholders = ",".join("?" * len(statuses))
+    issue = _issue(normalize_email(expected_email), f"already mailed: {previous}", "duplicate",
+                   duplicate=True)
+    _ensure()
+    with closing(_rw()) as conn:
+        row = conn.execute(
+            f"UPDATE scrape_tracker SET Mail_status={UNACCEPTED_SQL}, email_issue=? "
+            f"WHERE appid=? AND emails=? AND Mail_status IN ({placeholders}) RETURNING appid",
+            (issue, int(appid), expected_email, *statuses)).fetchone()
+        conn.commit()
+    return row is not None
+
+
 def sent_rows():
     """(appid, emails, scrape_status) for every Sent game; used to match bounces."""
     _ensure()

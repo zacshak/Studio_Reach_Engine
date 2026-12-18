@@ -1,3 +1,4 @@
+import json
 """Failure-injection tests. All state is SQLite in a temp directory, all mail is mocked."""
 import os
 import smtplib
@@ -218,6 +219,134 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual((self.state(1), self.state(2)), ("Sending", "Sent"))
         self.send.assert_called_once()
 
+    def control_mailbox(self):
+        """Sent folder holding only a known earlier mail (ctrl@studio.com, <ctrl@example.com>)."""
+        imap = self.sent_mailbox(b"9", "<ctrl@example.com>")
+        imap.search.side_effect = lambda *a: ("OK", [b"9" if '"ctrl@studio.com"' in a else b""])
+        return imap
+
+    def seed_control(self):
+        self.seed(50, "ctrl@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Sent' WHERE appid=50")
+        self.sql("INSERT INTO mail_send_attempt (appid, token, message_id, started_at, sender) "
+                 "VALUES (50, 't', '<ctrl@example.com>', datetime('now','-1 day'), 'sender@example.com')")
+
+    def test_an_old_claim_proven_absent_from_sent_goes_back_to_scheduled_and_is_sent(self):
+        self.seed_control()
+        email = self.seed(1)
+        mailer.pipeline.claim_mail(1, token="owner", message_id="<lost@example.com>", expected_email=email)
+        self.sql("UPDATE mail_send_attempt SET started_at=datetime('now','-2 hours'), "
+                 "sender='sender@example.com' WHERE appid=1")
+        with patch.object(mailer.imaplib, "IMAP4_SSL", return_value=self.control_mailbox()):
+            self.assertEqual(mailer.main(), 0)
+        self.assertEqual(self.state(1), "Sent")
+        self.send.assert_called_once()
+        self.assertTrue(any("RETRY 1" in str(c) for c in self.output.call_args_list))
+
+    def test_no_retry_when_the_search_cannot_find_a_known_sent_mail(self):
+        email = self.seed(1)
+        mailer.pipeline.claim_mail(1, token="owner", message_id="<lost@example.com>", expected_email=email)
+        self.sql("UPDATE mail_send_attempt SET started_at=datetime('now','-2 hours'), "
+                 "sender='sender@example.com' WHERE appid=1")
+        # No known earlier mail at all: an empty search proves nothing.
+        with patch.object(mailer.imaplib, "IMAP4_SSL", return_value=self.control_mailbox()):
+            self.assertEqual(mailer.main(), 1)
+        self.assertEqual(self.state(1), "Sending")
+        # A known earlier mail the search fails to find: the search is broken, still no retry.
+        self.seed_control()
+        with patch.object(mailer.imaplib, "IMAP4_SSL", return_value=self.sent_mailbox(b"")):
+            self.assertEqual(mailer.main(), 1)
+        self.assertEqual(self.state(1), "Sending")
+        self.send.assert_not_called()
+
+    def test_sent_control_picks_the_latest_known_mail_of_that_mailbox(self):
+        self.seed_control()
+        self.sql("INSERT INTO direct_outreach (campaign, studio, email, mailbox, message_id, sent_at) "
+                 "VALUES ('Strategy 18','S','camp@studio.com','Sender@Example.com','<c@x>', datetime('now'))")
+        self.assertEqual(mailer.pipeline.sent_control("sender@example.com")[:2], ("camp@studio.com", "<c@x>"))
+        self.assertIsNone(mailer.pipeline.sent_control("other@example.com"))
+        self.assertIsNone(mailer.pipeline.sent_control(""))
+
+    def test_an_old_claim_stays_sending_when_sent_cannot_be_searched(self):
+        email = self.seed(1)
+        mailer.pipeline.claim_mail(1, token="owner", message_id="<lost@example.com>", expected_email=email)
+        self.sql("UPDATE mail_send_attempt SET started_at=datetime('now','-2 hours') WHERE appid=1")
+        broken = self.sent_mailbox(b"")
+        broken.search.return_value = ("NO", [b"server busy"])
+        with patch.object(mailer.imaplib, "IMAP4_SSL", return_value=broken):
+            self.assertEqual(mailer.main(), 1)
+        self.assertEqual(self.state(1), "Sending")
+        self.send.assert_not_called()
+        with patch.object(mailer.imaplib, "IMAP4_SSL", side_effect=OSError("refused")):
+            self.assertEqual(mailer.main(), 1)
+        self.assertEqual(self.state(1), "Sending")
+        self.send.assert_not_called()
+
+    def test_one_mail_per_address_two_games_same_address_in_one_run(self):
+        self.seed(1, "dev@studio.com")
+        self.seed(2, "Dev@Studio.com")
+        self.sql("UPDATE scrape_tracker SET triage_decision='pass', game_name='Game ' || appid")
+        self.assertEqual(mailer.main(), 0)
+        self.assertEqual((self.state(1), self.state(2)), ("Sent", "Triaged"))
+        self.send.assert_called_once()
+        issue = json.loads(self.sql("SELECT email_issue FROM scrape_tracker WHERE appid=2")[0][0])
+        self.assertTrue(issue["duplicate"])
+        self.assertEqual(issue["source"], "duplicate")
+        self.assertIn("Game 1 (appid 1, Sent", issue["reason"])
+        self.assertEqual(self.sql("SELECT emails FROM scrape_tracker WHERE appid=2")[0][0], "Dev@Studio.com")
+
+    def test_one_mail_per_address_earlier_sends_and_other_outreach_count(self):
+        self.seed(1, "old@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Replied' WHERE appid=1")
+        self.seed(2, "old@studio.com")
+        self.seed(3, "camp@studio.com")
+        self.seed(4, "direct@studio.com")
+        self.seed(5, "fresh@studio.com")
+        self.sql("CREATE TABLE research_campaign (strategy TEXT, id INTEGER, studio TEXT, mail_status TEXT, "
+                 "to_email TEXT, cc_email TEXT, sent_at TEXT)")
+        self.sql("INSERT INTO research_campaign VALUES ('s',1,'Camp','Sent','x@y.co','camp@studio.com','2026-12-17')")
+        self.sql("INSERT INTO direct_outreach (campaign, studio, email, mailbox, message_id, sent_at) "
+                 "VALUES ('Strategy 12','Direct','direct@studio.com','me@x.co','<d@x.co>','2026-12-01')")
+        self.assertEqual(mailer.main(), 0)
+        self.assertEqual([self.state(i) for i in (2, 3, 4, 5)], ["Pending", "Pending", "Pending", "Sent"])
+        self.assertEqual(self.send.call_args.args[2], "fresh@studio.com")
+
+    def test_a_failed_duplicate_check_defers_that_mail_and_the_run_goes_on(self):
+        self.seed(1)
+        self.seed(2)
+        real = mailer.pipeline.previous_mail_to
+        calls = []
+
+        def flaky(email, appid=None):
+            calls.append(appid)
+            if appid == 1:
+                raise ValueError("connection closed")
+            return real(email, appid=appid)
+
+        with patch.object(mailer.pipeline, "previous_mail_to", side_effect=flaky):
+            self.assertEqual(mailer.main(), 0)
+        self.assertEqual((self.state(1), self.state(2)), ("Scheduled", "Sent"))
+        self.send.assert_called_once()
+
+    def test_dry_run_reports_a_duplicate_but_changes_nothing(self):
+        self.seed(1, "old@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Sent' WHERE appid=1")
+        self.seed(2, "old@studio.com")
+        self.assertEqual(mailer.main(dry_run=True), 0)
+        self.assertEqual(self.state(2), "Scheduled")
+        self.send.assert_not_called()
+
+    def test_a_game_never_matches_itself_and_unsent_states_do_not_count(self):
+        self.seed(1, "a@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Sent' WHERE appid=1")
+        self.assertIsNone(mailer.pipeline.previous_mail_to("a@studio.com", appid=1))
+        self.assertIsNotNone(mailer.pipeline.previous_mail_to("A@Studio.com", appid=9))
+        self.seed(2, "b@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Drafted' WHERE appid=2")
+        self.assertIsNone(mailer.pipeline.previous_mail_to("b@studio.com", appid=9))
+        self.assertIsNone(mailer.pipeline.previous_mail_to("xa@studio.com", appid=9))
+        self.assertIsNone(mailer.pipeline.previous_mail_to("", appid=9))
+
     def test_claim_response_loss_never_sends_without_confirmed_ownership(self):
         email = self.seed(1)
         claim = mailer.pipeline.claim_mail
@@ -435,3 +564,20 @@ class DeliveryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GmailControlTest(unittest.TestCase):
+    def test_gmail_control_needs_a_known_mail_found_by_id_or_recipient(self):
+        acct = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
+        cases = [(None, None, None, False),
+                 (("c@x.co", "<c@x>", "2026-12-17 10:00:00"), {"id": "1"}, None, True),
+                 (("c@x.co", "<c@x>", "2026-12-17 10:00:00"), None, {"id": "2"}, True),
+                 (("c@x.co", "<c@x>", "2026-12-17 10:00:00"), None, None, False)]
+        for control, by_id, by_to, expected in cases:
+            with self.subTest(control=control, by_id=by_id, by_to=by_to), \
+                    patch.object(mailer.pipeline, "sent_control", return_value=control), \
+                    patch.object(mailer.gmail_api, "find_message_id", return_value=by_id), \
+                    patch.object(mailer.gmail_api, "find_sent", return_value=by_to) as find_sent:
+                self.assertEqual(mailer._gmail_control_ok(acct), expected)
+                if control and not by_id:
+                    self.assertEqual(find_sent.call_args.args[:2], ("me@thaswin.com", "c@x.co"))

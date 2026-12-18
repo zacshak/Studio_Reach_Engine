@@ -26,6 +26,7 @@ CHILD = textwrap.dedent("""
     mailer._pick_sender = lambda senders, counts: acct
     pipeline.mail_status_emails = lambda status: [(1, "dev@example.com")]
     pipeline.sent_last_24h = lambda: {}
+    pipeline.previous_mail_to = lambda *a, **k: None
     pipeline.claim_mail = lambda *a, **k: threading.Event().wait()   # never answers
     mailer.main()
     print("MAIN RETURNED")
