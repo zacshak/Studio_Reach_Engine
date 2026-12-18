@@ -614,8 +614,9 @@ function render() {
     const t = b.dataset.tab;
     b.classList.toggle("on", t === tab);
     const count = b.querySelector("b");
-    // Replies tab: unread replies only, so a new reply stands out
-    if (count) count.textContent = t === "campaign" ? (C ? C.filter((x) => campStage(x) !== "Rejected").length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
+    // Replies tab: unread replies only, so a new reply stands out. Campaign tab: leads that
+    // still need work (not mailed yet, verifying, accepted or drafted), like the other tabs.
+    if (count) count.textContent = t === "campaign" ? (C ? C.filter((x) => CAMP_OPEN.includes(campStage(x))).length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
   });
   const view = $("#view");
   view.className = tab === "campaign" ? "wide" : "";
@@ -843,6 +844,7 @@ let campBusy = false;
 const campStage = (x) => (x.mail_status === "Sent" && x.replied ? "Replied" : x.mail_status || "New");
 const campHeld = (x) => !!x.tracker_match || /Already in tracker/i.test(x.flags || "");
 const CAMP_STAGES = ["New", "Verifying", "Accepted", "Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced", "Rejected"];
+const CAMP_OPEN = ["New", "Verifying", "Accepted", "Drafted"];
 // The review tabs that also list campaign mails, and the stages each one shows.
 const CAMP_TABS = { accepted: ["Verifying", "Accepted"], mail: ["Drafted"], scheduled: ["Scheduled", "Sending"] };
 const viewKind = { accepted: "steam", mail: "steam", scheduled: "steam" };
