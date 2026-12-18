@@ -24,6 +24,7 @@ import json
 import math
 import os
 import random
+import re
 import smtplib
 import sys
 import time
@@ -100,10 +101,35 @@ def campaign_label(strategy):
 
 
 # -- verification ---------------------------------------------------------------
+# Template and placeholder addresses that turn up when a site is scraped ("you@somewhere.com",
+# "name@example.com"). A catch-all mail server says any of these "exists", so the verifier
+# passes them; they are dropped before verification and never picked as To or Cc.
+_PLACEHOLDER_LOCAL = re.compile(
+    r"^(you|your|yours|yourname|your[._-]?name|your[._-]?email|youremail|name|first[._-]?name|"
+    r"first[._-]?last|firstname[._-]?lastname|john[._-]?doe|jane[._-]?doe|johndoe|janedoe|"
+    r"user|username|someone|somebody|email|example|test|sample|placeholder)$", re.I)
+_PLACEHOLDER_DOMAIN = re.compile(
+    r"(^|\.)(example\.(com|org|net|edu)|domain\.com|somewhere\.com|yourdomain\.[a-z]+|"
+    r"yoursite\.[a-z]+|yourcompany\.[a-z]+|mysite\.[a-z]+|website\.com|company\.com|email\.tld|"
+    r"sentry\.io|sentry\.wixpress\.com|wixpress\.com)$"
+    r"|\.(example|test|invalid|localhost|local|png|jpe?g|gif|svg|webp|css|js)$", re.I)
+
+
+def placeholder_email(email):
+    """True for a template/placeholder or scraping-artifact address that must never be mailed."""
+    addr = (email or "").strip()
+    local, at, domain = addr.rpartition("@")
+    if not at:
+        return False
+    return bool(_PLACEHOLDER_LOCAL.match(local) or _PLACEHOLDER_DOMAIN.search(domain))
+
+
 def choose_recipients(addresses):
     """(to, cc) from [(email, type, result)] in research order. Only 'valid' addresses are
-    used. To is the first one. Cc is the first other one of an allowed type, or None."""
-    valid = [(email, kind) for email, kind, result in addresses if result == "valid"]
+    used, never a placeholder. To is the first one. Cc is the first other one of an allowed
+    type, or None."""
+    valid = [(email, kind) for email, kind, result in addresses
+             if result == "valid" and not placeholder_email(email)]
     if not valid:
         return None, None
     to = valid[0][0]
@@ -131,6 +157,8 @@ def _check(verifier, email, verify_one):
     """'valid' / 'invalid' / 'unknown' and the reason, for one address."""
     if not pipeline.normalize_email(email):
         return "invalid", "not an email address"
+    if placeholder_email(email):
+        return "invalid", "placeholder address"
     result, _cached = verify_one(verifier, email)
     verdict = str(result.get("result", "")).lower() if isinstance(result, dict) else ""
     reason = (result.get("reason", "") if isinstance(result, dict) else "") or ""
