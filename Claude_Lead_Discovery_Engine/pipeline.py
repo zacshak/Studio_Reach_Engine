@@ -1499,14 +1499,42 @@ def previous_mail_to(email, *, appid=None):
                 "AND (lower(trim(to_email))=? OR lower(trim(cc_email))=?) ORDER BY sent_at LIMIT 1",
                 (key, key)).fetchone()
             if row:
-                return f"campaign mail to {row[0]} ({row[1]}{', ' + str(row[2])[:10] if row[2] else ''})"
+                return f"the {row[0]} campaign mail ({row[1]}{', ' + str(row[2])[:10] if row[2] else ''})"
         if _table_exists(conn, "direct_outreach"):
             row = conn.execute(
                 "SELECT studio, campaign, sent_at FROM direct_outreach WHERE lower(trim(email))=? "
                 "ORDER BY sent_at LIMIT 1", (key,)).fetchone()
             if row:
-                return f"{row[1] or 'direct'} mail to {row[0]}{', ' + str(row[2])[:10] if row[2] else ''}"
+                return f"the {row[1] or 'direct'} mail to {row[0]}{' (' + str(row[2])[:10] + ')' if row[2] else ''}"
     return None
+
+
+def sent_control(sender):
+    """(to, Message-ID, started 'YYYY-MM-DD HH:MM:SS') of the latest mail this mailbox is
+    known to have sent (a Steam game marked Sent/Replied, or a campaign/direct mail), or None.
+    Before a missing mail is treated as never sent, the same Sent search must find this one:
+    that proves the search works for this mailbox right now."""
+    key = (sender or "").strip().casefold()
+    if not key:
+        return None
+    _ensure()
+    best = None
+    with closing(_ro()) as conn:
+        row = conn.execute(
+            "SELECT s.emails, a.message_id, a.started_at FROM mail_send_attempt a "
+            "JOIN scrape_tracker s ON s.appid=a.appid WHERE s.Mail_status IN ('Sent','Replied') "
+            "AND lower(a.sender)=? AND a.message_id IS NOT NULL AND a.message_id!='' "
+            "AND a.started_at IS NOT NULL ORDER BY a.started_at DESC LIMIT 1", (key,)).fetchone()
+        if row and normalize_email(row[0]):
+            best = (normalize_email(row[0]), row[1], str(row[2])[:19])
+        if _table_exists(conn, "direct_outreach"):
+            row = conn.execute(
+                "SELECT email, message_id, sent_at FROM direct_outreach WHERE lower(mailbox)=? "
+                "AND message_id IS NOT NULL AND message_id!='' AND sent_at IS NOT NULL "
+                "ORDER BY sent_at DESC LIMIT 1", (key,)).fetchone()
+            if row and normalize_email(row[0]) and (best is None or str(row[2])[:19] > best[2]):
+                best = (normalize_email(row[0]), row[1], str(row[2])[:19])
+    return best
 
 
 def hold_duplicate(appid, *, expected_email, previous, from_statuses):

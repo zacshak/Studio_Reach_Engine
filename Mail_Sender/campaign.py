@@ -399,7 +399,8 @@ RETRY_AFTER_MINUTES = 60
 
 def _sent_state(mailer, account, to, message_id, started, subject):
     """'found' on proof the mail is in the sender's Sent folder; 'absent' only when every
-    search ran and found nothing; 'unknown' when the folder could not be searched fully."""
+    search ran, found nothing, and the same search did find a mail this mailbox is known to
+    have sent (so an empty result is trustworthy); otherwise 'unknown'."""
     if account.gmail:
         gmail = mailer.gmail_api
         if message_id and gmail.find_message_id(account.email, message_id):
@@ -410,7 +411,7 @@ def _sent_state(mailer, account, to, message_id, started, subject):
             tzinfo=timezone.utc).timestamp() - 60
         if gmail.find_sent(account.email, to, since, subject=subject):
             return "found"
-        return "absent" if message_id else "unknown"
+        return "absent" if message_id and mailer._gmail_control_ok(account) else "unknown"
     if not (to and message_id and started):
         return "unknown"
     imap = mailer._open_sent(account)
@@ -421,7 +422,7 @@ def _sent_state(mailer, account, to, message_id, started, subject):
         numbers = data[0].split() if data and data[0] else []
         if numbers and mailer._has_message_id(imap, numbers, message_id):
             return "found"
-        return "absent"
+        return "absent" if mailer._imap_control_ok(imap, account) else "unknown"
     finally:
         with suppress(Exception):
             imap.logout()

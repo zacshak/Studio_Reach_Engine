@@ -493,8 +493,36 @@ def _reconcile_sending(mailboxes, legacy=None):
 RETRY_AFTER_MINUTES = 60
 
 
+def _epoch(started):
+    return datetime.strptime(str(started)[:19], "%Y-%m-%d %H:%M:%S").replace(
+        tzinfo=timezone.utc).timestamp()
+
+
+def _gmail_control_ok(account):
+    """True when a mail this mailbox is known to have sent shows up in its Sent search, so an
+    empty search for another mail can be trusted. No known mail or no hit: False."""
+    control = pipeline.sent_control(account.email)
+    if not control:
+        return False
+    to, message_id, started = control
+    return bool(gmail_api.find_message_id(account.email, message_id)
+                or gmail_api.find_sent(account.email, to, _epoch(started) - 60))
+
+
+def _imap_control_ok(imap, account):
+    """IMAP twin of _gmail_control_ok, on an open Sent folder."""
+    control = pipeline.sent_control(account.email)
+    if not control:
+        return False
+    to, message_id, started = control
+    typ, data = imap.search(None, "TO", f'"{to}"', "SINCE", _imap_since(started))
+    numbers = data[0].split() if typ == "OK" and data and data[0] else []
+    return bool(numbers) and _has_message_id(imap, numbers, message_id)
+
+
 def _retry_if_unsent(appid, token, started, account, remaining, now=None):
-    """Called only after a complete Sent search found nothing. Old enough: back to Scheduled."""
+    """Called only after a complete Sent search found nothing and the same search found a
+    mail this mailbox is known to have sent. Old enough: back to Scheduled."""
     try:
         then = datetime.strptime(started[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
@@ -529,7 +557,7 @@ def _reconcile_gmail(account, pending, remaining):
                     _delete_media(appid)
                 except Exception as exc:
                     print(f"WARN {appid}: recovered Sent, but media cleanup failed: {exc}")
-        elif to and since:
+        elif to and since and _gmail_control_ok(account):
             _retry_if_unsent(appid, token, started, account, remaining)
 
 
@@ -608,7 +636,7 @@ def _reconcile_mailbox(account, pending, remaining):
                         _delete_media(appid)
                     except Exception as exc:
                         print(f"WARN {appid}: recovered Sent, but media cleanup failed: {exc}")
-            else:
+            elif _imap_control_ok(imap, account):
                 _retry_if_unsent(appid, token, started, account, remaining)
     except Exception as exc:
         print(f"WARN: Sent reconciliation failed for {account.email} [{account.backend}]: {exc}")
@@ -731,7 +759,13 @@ def main(dry_run=False, limit=None):
             # One mail per address: a developer with several games gets one mail, not one
             # per game. Checked right before sending, so a mail sent earlier in this same
             # run counts too.
-            previous = pipeline.previous_mail_to(to, appid=appid)
+            try:
+                previous = pipeline.previous_mail_to(to, appid=appid)
+            except Exception as exc:
+                # Unchecked means unsent: never mail on a failed duplicate check.
+                print(f"DEFER {appid}: could not check earlier mails to {to}: {exc}. Left Scheduled.")
+                stats["deferred"] += 1
+                continue
             if previous:
                 print(f"SKIP {appid}: {to} was already mailed ({previous}) -> back to Triaged, not sent")
                 if not dry_run:

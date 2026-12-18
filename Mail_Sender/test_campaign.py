@@ -245,10 +245,16 @@ class Send(CampaignCase):
         ws = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
         self.stuck(1, "a1@x.co", "me@thaswin.com", "<ours@thaswin.com>")
         self.age(1, campaign.RETRY_AFTER_MINUTES + 5)
-        stats = self.send(self.gmail_fake([ws]))
+        fake = self.gmail_fake([ws])
+        fake._gmail_control_ok = Mock(return_value=False)
+        self.assertEqual(self.send(fake)["needs_review"], 1)   # search not proven: hands off
+        self.assertEqual(self.row(1, "mail_status")[0], "Sending")
+        fake._gmail_control_ok = Mock(return_value=True)
+        stats = self.send(fake)
         self.assertEqual((stats["uncertain"], stats["needs_review"]), (0, 0))
         self.assertEqual(self.row(1, "mail_status, sender, message_id, send_token"),
                          ("Scheduled", None, None, None))
+        fake._gmail_control_ok.assert_called_once_with(ws)
 
     def test_an_old_stuck_mail_stays_in_sending_when_sent_cannot_be_checked(self):
         ws = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
@@ -272,9 +278,14 @@ class Send(CampaignCase):
         fake._open_sent = Mock(return_value=imap)
         fake._imap_since = mailer._imap_since
         fake._has_message_id = mailer._has_message_id
+        fake._imap_control_ok = Mock(return_value=True)
         self.assertEqual(self.send(fake)["needs_review"], 1)
         self.assertEqual(self.row(1, "mail_status")[0], "Sending")
         imap.search.return_value = ("OK", [b""])
+        fake._imap_control_ok = Mock(return_value=False)
+        self.assertEqual(self.send(fake)["needs_review"], 1)
+        self.assertEqual(self.row(1, "mail_status")[0], "Sending")
+        fake._imap_control_ok = Mock(return_value=True)
         self.assertEqual(self.send(fake)["needs_review"], 0)
         self.assertEqual(self.row(1, "mail_status")[0], "Scheduled")
 
