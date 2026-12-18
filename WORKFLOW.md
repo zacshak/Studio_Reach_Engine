@@ -336,7 +336,9 @@ scan): reads bounce notices
 (mailer-daemon / postmaster) from Gmail All Mail without marking them read. Only bounces
 received after this was first switched on are handled (`mail_bounce_state`), each once
 (`mail_bounce_log`). Only "mailbox / domain does not exist" (DSN 5.1.x, 5.2.1 or that
-wording) counts; spam blocks, full mailboxes and delays are logged and ignored. The
+wording) counts, plus Google Groups refusing outside senders ("the group you tried to
+contact ... may not exist, or you may not have permission to post"), since that address
+never takes our mail; spam blocks, full mailboxes and delays are logged and ignored. The
 matching `Sent` game follows the dead-address rule above and the address is cached as
 invalid. `python Mail_Sender/bounces.py --report --since YYYY-MM-DD` is a read-only check.
 `Sent` means Gmail accepted the message, not proof of final delivery to the recipient.

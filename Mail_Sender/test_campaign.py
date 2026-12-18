@@ -428,6 +428,29 @@ class SendSafety(CampaignCase):
 
 
 class Bounce(CampaignCase):
+    def test_a_google_groups_refusal_marks_the_campaign_lead_bounced_end_to_end(self):
+        import bounces
+        from datetime import datetime, timezone
+        from email import policy
+        import email as email_lib
+        from test_bounces import gmail_text_only, GROUP_TEXT
+        self.scheduled(1, "support@studio.test")
+        self.scheduled(2, "other@studio.test")
+        with closing(pipeline._rw()) as conn:
+            conn.execute("UPDATE research_campaign SET mail_status='Sent'")
+            conn.commit()
+        raw = gmail_text_only("support@studio.test", GROUP_TEXT)
+        msg = email_lib.message_from_bytes(raw, policy=policy.default)
+        with patch.object(bounces, "fetch_bounces", return_value=[(bounces.message_key(msg, raw), msg, raw)]):
+            stats = bounces.process("u", "p", since=datetime(2026, 1, 1, tzinfo=timezone.utc), log=lambda *_: None)
+        self.assertEqual(stats.get("campaign"), 1)
+        status, issue = self.row(1, "mail_status, email_issue")
+        self.assertEqual(status, "Bounced")
+        self.assertIn("support@studio.test", issue)
+        self.assertEqual(self.row(2, "mail_status")[0], "Sent")
+        with closing(pipeline._ro()) as conn:
+            self.assertEqual(conn.execute("SELECT outcome FROM mail_bounce_log").fetchone()[0], "campaign")
+
     def test_a_dead_to_address_marks_the_lead_bounced_and_a_dead_cc_is_only_noted(self):
         self.lead(1, [("amy@x.co", "Company")], "Sent", to_email="amy@x.co", cc_email="jobs@x.co")
         self.lead(2, [("bob@y.co", "Company")], "Sent", to_email="bob@y.co", cc_email="AMY@x.co")
