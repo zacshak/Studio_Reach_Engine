@@ -73,6 +73,22 @@ class CampaignCase(unittest.TestCase):
 
 
 class ChooseRecipients(unittest.TestCase):
+    def test_placeholder_addresses_are_never_picked_even_when_verified(self):
+        to, cc = campaign.choose_recipients([
+            ("you@studio.com", "Company", "valid"), ("hello@studio.co", "Company", "valid"),
+            ("you@somewhere.com", "Personal/named", "valid"), ("jobs@studio.co", "Careers", "valid")])
+        self.assertEqual((to, cc), ("hello@studio.co", "jobs@studio.co"))
+        self.assertEqual(campaign.choose_recipients([("name@example.com", "Company", "valid")]), (None, None))
+
+    def test_placeholder_detection(self):
+        fake = ["you@somewhere.com", "you@studio.com", "name@example.com", "Your.Name@x.co", "john.doe@gmail.com",
+                "a1@o4.ingest.sentry.io", "abc@sentry.wixpress.com", "logo@2x.png", "x@y.test", "hi@yoursite.games",
+                "example@gmail.com", "your@comms.channel"]
+        real = ["info@hedgerowgames.com", "john@spikepitgames.com", "me@coolstudio.com", "team@email.com",
+                "hello@thecompany.com", "contact@domainstudio.com", "youssef@studio.co", "users@x.co", "", "not-an-email"]
+        self.assertEqual([e for e in fake if not campaign.placeholder_email(e)], [])
+        self.assertEqual([e for e in real if campaign.placeholder_email(e)], [])
+
     def test_to_is_first_valid_and_cc_is_first_other_valid_of_an_allowed_type(self):
         to, cc = campaign.choose_recipients([
             ("a@x.co", "Company", "invalid"), ("support@x.co", "Support", "valid"),
@@ -96,6 +112,17 @@ class Verify(CampaignCase):
     def run_verify(self, results):
         return campaign.verify(verifier=object(), verify_one=lambda _v, email: (
             {"email": email, "result": results[email], "reason": "r"}, False))
+
+    def test_a_placeholder_is_dropped_without_asking_the_verifier(self):
+        self.lead(9, [("you@studio.com", "Company"), ("hello@real.co", "Company"), ("you@somewhere.com", "Careers")], "Verifying")
+        asked = []
+        stats = campaign.verify(verifier=object(), verify_one=lambda _v, email: (
+            asked.append(email) or {"email": email, "result": "valid", "reason": "accept_all"}, False))
+        self.assertEqual(stats["accepted"], 1)
+        self.assertEqual(asked, ["hello@real.co"])
+        status, to, cc, issue = self.row(9, "mail_status, to_email, cc_email, email_issue")
+        self.assertEqual((status, to, cc), ("Accepted", "hello@real.co", None))
+        self.assertIn("you@studio.com (invalid: placeholder address)", issue)
 
     def test_failed_addresses_are_dropped_and_the_lead_goes_on_with_the_rest(self):
         self.lead(1, [("dead@x.co", "Company"), ("amy@x.co", "Personal/named"), ("jobs@x.co", "Careers")], "Verifying")
