@@ -235,6 +235,49 @@ class Send(CampaignCase):
         self.assertEqual(self.row(1, "mail_status")[0], "Sending")
         self.assertEqual(fake.gmail_api.find_sent.call_args.args[1], "a1@x.co")
 
+    def age(self, lead_id, minutes):
+        with closing(pipeline._rw()) as conn:
+            conn.execute("UPDATE research_campaign SET send_started_at=datetime('now', ?) WHERE id=?",
+                         (f"-{minutes} minutes", lead_id))
+            conn.commit()
+
+    def test_an_old_stuck_mail_proven_absent_from_sent_goes_back_to_scheduled(self):
+        ws = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
+        self.stuck(1, "a1@x.co", "me@thaswin.com", "<ours@thaswin.com>")
+        self.age(1, campaign.RETRY_AFTER_MINUTES + 5)
+        stats = self.send(self.gmail_fake([ws]))
+        self.assertEqual((stats["uncertain"], stats["needs_review"]), (0, 0))
+        self.assertEqual(self.row(1, "mail_status, sender, message_id, send_token"),
+                         ("Scheduled", None, None, None))
+
+    def test_an_old_stuck_mail_stays_in_sending_when_sent_cannot_be_checked(self):
+        ws = mailer.Account("me@thaswin.com", "", "google", 20, backend=mailer.gmail_api.GMAIL_API)
+        self.stuck(1, "a1@x.co", "me@thaswin.com", "<ours@thaswin.com>")
+        self.age(1, 600)
+        fake = self.gmail_fake([ws])
+        fake.gmail_api.find_message_id.side_effect = OSError("google down")
+        self.assertEqual(self.send(fake)["needs_review"], 1)
+        self.assertEqual(self.row(1, "mail_status")[0], "Sending")
+        gone = self.gmail_fake([account("other@mail.co", 5)])
+        self.assertEqual(self.send(gone)["needs_review"], 1)
+        self.assertEqual(self.row(1, "mail_status")[0], "Sending")
+
+    def test_an_old_stuck_imap_mail_needs_a_clean_search_before_retry(self):
+        box = account("me@mail.co", 5)
+        self.stuck(1, "a1@x.co", "me@mail.co", "<ours@mail.co>")
+        self.age(1, 600)
+        imap = Mock()
+        imap.search.return_value = ("NO", [b"busy"])
+        fake = Fake([box])
+        fake._open_sent = Mock(return_value=imap)
+        fake._imap_since = mailer._imap_since
+        fake._has_message_id = mailer._has_message_id
+        self.assertEqual(self.send(fake)["needs_review"], 1)
+        self.assertEqual(self.row(1, "mail_status")[0], "Sending")
+        imap.search.return_value = ("OK", [b""])
+        self.assertEqual(self.send(fake)["needs_review"], 0)
+        self.assertEqual(self.row(1, "mail_status")[0], "Scheduled")
+
     def test_each_mailbox_keeps_its_own_gap_and_mails_rotate_with_a_short_spacing(self):
         for i in (1, 2, 3):
             self.scheduled(i, f"a{i}@x.co")

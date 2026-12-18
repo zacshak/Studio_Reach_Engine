@@ -1,3 +1,4 @@
+import json
 """Failure-injection tests. All state is SQLite in a temp directory, all mail is mocked."""
 import os
 import smtplib
@@ -217,6 +218,79 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual(mailer.main(), 1)
         self.assertEqual((self.state(1), self.state(2)), ("Sending", "Sent"))
         self.send.assert_called_once()
+
+    def test_an_old_claim_proven_absent_from_sent_goes_back_to_scheduled_and_is_sent(self):
+        email = self.seed(1)
+        mailer.pipeline.claim_mail(1, token="owner", message_id="<lost@example.com>", expected_email=email)
+        self.sql("UPDATE mail_send_attempt SET started_at=datetime('now','-2 hours') WHERE appid=1")
+        with patch.object(mailer.imaplib, "IMAP4_SSL", return_value=self.sent_mailbox(b"")):
+            self.assertEqual(mailer.main(), 0)
+        self.assertEqual(self.state(1), "Sent")
+        self.send.assert_called_once()
+        self.assertTrue(any("RETRY 1" in str(c) for c in self.output.call_args_list))
+
+    def test_an_old_claim_stays_sending_when_sent_cannot_be_searched(self):
+        email = self.seed(1)
+        mailer.pipeline.claim_mail(1, token="owner", message_id="<lost@example.com>", expected_email=email)
+        self.sql("UPDATE mail_send_attempt SET started_at=datetime('now','-2 hours') WHERE appid=1")
+        broken = self.sent_mailbox(b"")
+        broken.search.return_value = ("NO", [b"server busy"])
+        with patch.object(mailer.imaplib, "IMAP4_SSL", return_value=broken):
+            self.assertEqual(mailer.main(), 1)
+        self.assertEqual(self.state(1), "Sending")
+        self.send.assert_not_called()
+        with patch.object(mailer.imaplib, "IMAP4_SSL", side_effect=OSError("refused")):
+            self.assertEqual(mailer.main(), 1)
+        self.assertEqual(self.state(1), "Sending")
+        self.send.assert_not_called()
+
+    def test_one_mail_per_address_two_games_same_address_in_one_run(self):
+        self.seed(1, "dev@studio.com")
+        self.seed(2, "Dev@Studio.com")
+        self.sql("UPDATE scrape_tracker SET triage_decision='pass', game_name='Game ' || appid")
+        self.assertEqual(mailer.main(), 0)
+        self.assertEqual((self.state(1), self.state(2)), ("Sent", "Triaged"))
+        self.send.assert_called_once()
+        issue = json.loads(self.sql("SELECT email_issue FROM scrape_tracker WHERE appid=2")[0][0])
+        self.assertTrue(issue["duplicate"])
+        self.assertEqual(issue["source"], "duplicate")
+        self.assertIn("Game 1 (appid 1, Sent", issue["reason"])
+        self.assertEqual(self.sql("SELECT emails FROM scrape_tracker WHERE appid=2")[0][0], "Dev@Studio.com")
+
+    def test_one_mail_per_address_earlier_sends_and_other_outreach_count(self):
+        self.seed(1, "old@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Replied' WHERE appid=1")
+        self.seed(2, "old@studio.com")
+        self.seed(3, "camp@studio.com")
+        self.seed(4, "direct@studio.com")
+        self.seed(5, "fresh@studio.com")
+        self.sql("CREATE TABLE research_campaign (strategy TEXT, id INTEGER, studio TEXT, mail_status TEXT, "
+                 "to_email TEXT, cc_email TEXT, sent_at TEXT)")
+        self.sql("INSERT INTO research_campaign VALUES ('s',1,'Camp','Sent','x@y.co','camp@studio.com','2026-12-17')")
+        self.sql("INSERT INTO direct_outreach (campaign, studio, email, mailbox, message_id, sent_at) "
+                 "VALUES ('Strategy 12','Direct','direct@studio.com','me@x.co','<d@x.co>','2026-12-01')")
+        self.assertEqual(mailer.main(), 0)
+        self.assertEqual([self.state(i) for i in (2, 3, 4, 5)], ["Pending", "Pending", "Pending", "Sent"])
+        self.assertEqual(self.send.call_args.args[2], "fresh@studio.com")
+
+    def test_dry_run_reports_a_duplicate_but_changes_nothing(self):
+        self.seed(1, "old@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Sent' WHERE appid=1")
+        self.seed(2, "old@studio.com")
+        self.assertEqual(mailer.main(dry_run=True), 0)
+        self.assertEqual(self.state(2), "Scheduled")
+        self.send.assert_not_called()
+
+    def test_a_game_never_matches_itself_and_unsent_states_do_not_count(self):
+        self.seed(1, "a@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Sent' WHERE appid=1")
+        self.assertIsNone(mailer.pipeline.previous_mail_to("a@studio.com", appid=1))
+        self.assertIsNotNone(mailer.pipeline.previous_mail_to("A@Studio.com", appid=9))
+        self.seed(2, "b@studio.com")
+        self.sql("UPDATE scrape_tracker SET Mail_status='Drafted' WHERE appid=2")
+        self.assertIsNone(mailer.pipeline.previous_mail_to("b@studio.com", appid=9))
+        self.assertIsNone(mailer.pipeline.previous_mail_to("xa@studio.com", appid=9))
+        self.assertIsNone(mailer.pipeline.previous_mail_to("", appid=9))
 
     def test_claim_response_loss_never_sends_without_confirmed_ownership(self):
         email = self.seed(1)

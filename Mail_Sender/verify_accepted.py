@@ -144,7 +144,7 @@ def _verify(verifier, email):
 def main():
     rows = pipeline.verifying_rows()
     print(f"{len(rows)} game(s) waiting in Verifying")
-    stats = dict(accepted=0, media_rebuilt=0, no_mail=0, unverified=0, returned=0, skipped=0)
+    stats = dict(accepted=0, media_rebuilt=0, no_mail=0, unverified=0, returned=0, skipped=0, duplicate=0)
     if not rows:
         _summary(stats)
         return 0
@@ -184,6 +184,13 @@ def _process(verifier, client, appid, raw, stats):
                 from_statuses=("Verifying",), researched_to_invalid=False)
             print(f"NO MAIL {appid}: stored email {raw!r} is not an address")
             stats["no_mail" if outcome else "skipped"] += 1
+            return 0
+        previous = pipeline.previous_mail_to(email, appid=appid)
+        if previous:
+            ok = pipeline.hold_duplicate(appid, expected_email=raw, previous=previous,
+                                         from_statuses=("Verifying",))
+            print(f"  NOT ACCEPTED {appid}: {email} was already mailed ({previous})")
+            stats["duplicate" if ok else "skipped"] += 1
             return 0
         result, cached = _verify(verifier, email)
         verdict = str(result.get("result", "")).lower() if isinstance(result, dict) else ""

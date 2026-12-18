@@ -5,14 +5,18 @@ import verify_accepted as va
 
 
 class VerifyAcceptedTest(unittest.TestCase):
-    def run_main(self, rows, results, *, media="ok", cached=None, later=None):
+    def run_main(self, rows, results, *, media="ok", cached=None, later=None, mailed=None):
         verifier = Mock()
         verifier.verify.side_effect = lambda e: {"email": e, **results[e]}
         # First read returns `rows`; later re-reads return `later` batches, then nothing.
         rows_seq = [rows, *(later or [])] + [[]] * 5
-        calls = {"reject": [], "finish": [], "returned": []}
+        calls = {"reject": [], "finish": [], "returned": [], "held": []}
         media_effect = media if callable(media) else (lambda appid, client: media)
         with patch.object(va.pipeline, "verifying_rows", side_effect=rows_seq), \
+                patch.object(va.pipeline, "previous_mail_to",
+                             side_effect=lambda e, appid=None: (mailed or {}).get(e)), \
+                patch.object(va.pipeline, "hold_duplicate",
+                             side_effect=lambda a, **kw: calls["held"].append((a, kw)) or True), \
                 patch.object(va.pipeline, "get_email_verification",
                              side_effect=lambda e: (cached or {}).get(e)), \
                 patch.object(va.pipeline, "cache_email_verification"), \
@@ -45,6 +49,17 @@ class VerifyAcceptedTest(unittest.TestCase):
         # Accept-time: always back to "no email", even for a researched address.
         self.assertEqual((kw["from_statuses"], kw["researched_to_invalid"], kw["source"]),
                          (("Verifying",), False, "accept"))
+
+    def test_an_address_already_mailed_is_held_before_any_verification(self):
+        rows = [(1, "dup@x.test", "seeded"), (2, "new@x.test", "seeded")]
+        code, calls, verifier = self.run_main(
+            rows, {"new@x.test": {"result": "valid"}}, mailed={"dup@x.test": "Other Game (appid 9, Sent)"})
+        self.assertEqual(code, 0)
+        self.assertEqual(calls["finish"], [2])
+        [(appid, kw)] = calls["held"]
+        self.assertEqual((appid, kw["previous"], kw["from_statuses"], kw["expected_email"]),
+                         (1, "Other Game (appid 9, Sent)", ("Verifying",), "dup@x.test"))
+        self.assertEqual([c.args[0] for c in verifier.verify.call_args_list], ["new@x.test"])
 
     def test_games_accepted_during_the_run_are_picked_up(self):
         results = {"a@x.test": {"result": "valid"}, "b@x.test": {"result": "valid"}}
@@ -94,6 +109,7 @@ class DeadlineTest(unittest.TestCase):
         calls = []
         with patch.object(va, "VERIFY_SECONDS", 1), \
                 patch.object(va.pipeline, "verifying_rows", side_effect=[[(1, "slow@x.test", "seeded")], []]), \
+                patch.object(va.pipeline, "previous_mail_to", return_value=None), \
                 patch.object(va.pipeline, "get_email_verification", return_value=None), \
                 patch.object(va.pipeline, "cache_email_verification") as cache, \
                 patch.object(va.pipeline, "finish_verification") as finish, \

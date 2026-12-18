@@ -275,19 +275,29 @@ message/recipient rejection returns it to `Drafted` for review. Authentication o
 sender setup errors stop the batch without leaving the current row in `Sending`.
 
 A campaign mail whose send could not be confirmed (for example the connection to Google
-dropped mid-send) stays in `Sending` and is never resent; its mailbox sits out the rest of
-the run and the other mailboxes carry on (three such mails end the run). At the start of
-the next run each campaign mail left in `Sending` is looked up in its sender's Sent folder:
-found means `Sent`; not found leaves it in `Sending` with a warning on the run, for
-`campaign.py --resolve-sending`. It no longer fails every later run.
+dropped mid-send) stays in `Sending` and is not resent in that run; its mailbox sits out the
+rest of the run and the other mailboxes carry on (three such mails end the run). At the
+start of every later run each campaign mail left in `Sending` is looked up in its sender's
+Sent folder: found means `Sent`. If the search ran completely and the mail is still not in
+Sent 60 minutes after the attempt, it was never sent (Gmail and Outlook file every accepted
+mail in Sent at once), so it goes back to `Scheduled` and is sent again. If the Sent folder
+cannot be searched, it stays in `Sending` with a warning. A mail is never marked `Sent`
+without being found in Sent. `campaign.py --resolve-sending` still settles one by hand.
 
 Every claimed send records an ownership token and Message-ID in `mail_send_attempt`.
 If SMTP acceptance is uncertain or Sent cannot be recorded, media is retained and the
-row remains `Sending`. The next send run checks Gmail Sent for that Message-ID and
-completes only confirmed matches. Unresolved rows are not resent and do not block other
-Scheduled rows. For legacy rows or unmatched messages, check Gmail Sent and resolve with
-`python SRE.py --send-mails --resolve-sending APPID sent|retry`. Never choose `retry`
-solely because an uncertain message is absent from search results.
+row remains `Sending`. The next send run checks Sent for that Message-ID and completes
+only confirmed matches. A row whose Sent search ran completely and still finds nothing 60
+minutes after the attempt goes back to `Scheduled` (same rule as campaign mails); a row
+whose Sent folder could not be searched stays `Sending` and does not block other Scheduled
+rows. Resolve one by hand with `python SRE.py --send-mails --resolve-sending APPID sent|retry`.
+
+**One mail per address.** A Steam game is never mailed at an address that already got a
+mail: from another game (Sending, Sent or Replied), a research-campaign mail (To or Cc), or
+direct outreach. It is checked when the game is accepted (before verification) and again
+right before each send, so a second game with the same address in the same run is caught
+too. Such a game goes back to Triaged (or Pending) with its email kept and `email_issue`
+saying where the address was mailed (`source: "duplicate"`); the dashboard shows that note.
 
 The Actions summary reports sent, deferred, invalid, uncertain, and unprocessed
 counts. There is no daily email-count cap. The job stops between mails after 330 minutes

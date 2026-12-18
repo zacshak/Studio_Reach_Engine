@@ -459,7 +459,9 @@ def _deliver(appid, to, subject, body, raw_email, account, deadline):
 
 
 def _reconcile_sending(mailboxes, legacy=None):
-    """A positive exact Message-ID match in the sender's Sent folder is proof. Absence is not."""
+    """A positive exact Message-ID match in the sender's Sent folder is proof of Sent. A complete
+    Sent search that still finds nothing RETRY_AFTER_MINUTES after the attempt proves it was never
+    sent (back to Scheduled). Anything less stays in Sending for review."""
     pending = pipeline.mail_status_appids("Sending")
     if not pending:
         return 0
@@ -486,6 +488,26 @@ def _reconcile_sending(mailboxes, legacy=None):
     return len(remaining)
 
 
+# A mail still missing from its sender's Sent folder this long after the attempt started was
+# never sent (Gmail and Outlook file every accepted mail in Sent at once), so it goes out again.
+RETRY_AFTER_MINUTES = 60
+
+
+def _retry_if_unsent(appid, token, started, account, remaining, now=None):
+    """Called only after a complete Sent search found nothing. Old enough: back to Scheduled."""
+    try:
+        then = datetime.strptime(started[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return
+    age = ((now or datetime.now(timezone.utc)) - then).total_seconds() / 60
+    if age < RETRY_AFTER_MINUTES:
+        return
+    if _persist_delivery(pipeline.reset_sending, appid, "Scheduled", token=token):
+        remaining.discard(appid)
+        print(f"RETRY {appid}: not in {account.email} Sent {int(age)} min after the attempt, "
+              "so it was never sent. Back to Scheduled.")
+
+
 def _reconcile_gmail(account, pending, remaining):
     """Gmail API: Gmail replaces our Message-ID, so the proof is a mail in Sent to the game's
     address since the claim started (one outreach mail per game), or an exact Message-ID hit."""
@@ -507,6 +529,8 @@ def _reconcile_gmail(account, pending, remaining):
                     _delete_media(appid)
                 except Exception as exc:
                     print(f"WARN {appid}: recovered Sent, but media cleanup failed: {exc}")
+        elif to and since:
+            _retry_if_unsent(appid, token, started, account, remaining)
 
 
 def _open_sent(account):
@@ -573,7 +597,10 @@ def _reconcile_mailbox(account, pending, remaining):
             # Outlook's IMAP ignores HEADER searches, so find candidates by recipient and
             # date, then require the exact Message-ID header.
             typ, data = imap.search(None, "TO", f'"{to}"', "SINCE", _imap_since(started))
-            if typ == "OK" and data and _has_message_id(imap, data[0].split(), message_id):
+            if typ != "OK":
+                continue
+            numbers = data[0].split() if data and data[0] else []
+            if numbers and _has_message_id(imap, numbers, message_id):
                 if _persist_delivery(pipeline.mark_sent, appid, token=token):
                     remaining.discard(appid)
                     print(f"RECOVERED {appid}: found its exact Message-ID in {account.email} Sent")
@@ -581,6 +608,8 @@ def _reconcile_mailbox(account, pending, remaining):
                         _delete_media(appid)
                     except Exception as exc:
                         print(f"WARN {appid}: recovered Sent, but media cleanup failed: {exc}")
+            else:
+                _retry_if_unsent(appid, token, started, account, remaining)
     except Exception as exc:
         print(f"WARN: Sent reconciliation failed for {account.email} [{account.backend}]: {exc}")
     finally:
@@ -680,7 +709,7 @@ def main(dry_run=False, limit=None):
     malformed = sum(pipeline.email_state(raw) == "invalid" for _, raw in invalid)
     stats = dict(sent=0, accepted_unrecorded=0, deferred=0, invalid=malformed,
                  missing_email=len(invalid) - malformed,
-                 rejected=0, uncertain=uncertain, skipped=0)
+                 rejected=0, uncertain=uncertain, skipped=0, duplicate=0)
     print(f"scheduled: {len(scheduled)} ({len(valid)} syntactically valid) | "
           f"sending up to: {sending}{' (DRY RUN)' if dry_run else ''}")
     if not valid or room == 0:
@@ -699,6 +728,17 @@ def main(dry_run=False, limit=None):
                 print("Runner time budget reached. Unprocessed mails stay Scheduled.")
                 break
             processed += 1
+            # One mail per address: a developer with several games gets one mail, not one
+            # per game. Checked right before sending, so a mail sent earlier in this same
+            # run counts too.
+            previous = pipeline.previous_mail_to(to, appid=appid)
+            if previous:
+                print(f"SKIP {appid}: {to} was already mailed ({previous}) -> back to Triaged, not sent")
+                if not dry_run:
+                    pipeline.hold_duplicate(appid, expected_email=raw, previous=previous,
+                                            from_statuses=("Scheduled",))
+                stats["duplicate"] += 1
+                continue
             if not dry_run:
                 faulthandler.dump_traceback_later(MAIL_WATCHDOG_SECONDS, exit=True)
             try:

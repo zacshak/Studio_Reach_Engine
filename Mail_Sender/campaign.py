@@ -392,32 +392,56 @@ def _stuck_rows():
             "FROM research_campaign WHERE mail_status='Sending' ORDER BY strategy, id").fetchall()
 
 
-def _found_in_sent(mailer, account, to, message_id, started, subject):
-    """True only on positive proof in the sender's Sent folder. Absence proves nothing."""
+# A mail still missing from its sender's Sent folder this long after the send started was
+# never sent: Gmail (API and SMTP) and Outlook file every accepted mail in Sent at once.
+RETRY_AFTER_MINUTES = 60
+
+
+def _sent_state(mailer, account, to, message_id, started, subject):
+    """'found' on proof the mail is in the sender's Sent folder; 'absent' only when every
+    search ran and found nothing; 'unknown' when the folder could not be searched fully."""
     if account.gmail:
         gmail = mailer.gmail_api
         if message_id and gmail.find_message_id(account.email, message_id):
-            return True
-        if to and started:
-            since = datetime.strptime(started[:19], "%Y-%m-%d %H:%M:%S").replace(
-                tzinfo=timezone.utc).timestamp() - 60
-            return bool(gmail.find_sent(account.email, to, since, subject=subject))
-        return False
+            return "found"
+        if not (to and started):
+            return "unknown"
+        since = datetime.strptime(started[:19], "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=timezone.utc).timestamp() - 60
+        if gmail.find_sent(account.email, to, since, subject=subject):
+            return "found"
+        return "absent" if message_id else "unknown"
     if not (to and message_id and started):
-        return False
+        return "unknown"
     imap = mailer._open_sent(account)
     try:
         typ, data = imap.search(None, "TO", f'"{to}"', "SINCE", mailer._imap_since(started))
-        return typ == "OK" and bool(data) and mailer._has_message_id(imap, data[0].split(), message_id)
+        if typ != "OK":
+            return "unknown"
+        numbers = data[0].split() if data and data[0] else []
+        if numbers and mailer._has_message_id(imap, numbers, message_id):
+            return "found"
+        return "absent"
     finally:
         with suppress(Exception):
             imap.logout()
 
 
-def reconcile_sending(mailer, mailboxes):
+def _minutes_since(started, now=None):
+    try:
+        then = datetime.strptime(str(started)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return 0.0
+    return ((now or datetime.now(timezone.utc)) - then).total_seconds() / 60
+
+
+def reconcile_sending(mailer, mailboxes, *, now=None):
     """Campaign mails left in Sending by an earlier run (the connection dropped before the
-    send was confirmed). One found in its sender's Sent folder becomes Sent; the rest stay in
-    Sending for review and are never resent. Returns how many still need review."""
+    send was confirmed). Found in the sender's Sent folder: marked Sent. Proven absent from
+    Sent RETRY_AFTER_MINUTES after the attempt: never sent, so back to Scheduled to go out
+    again. Anything else (Sent folder could not be searched, too recent, mailbox gone) stays
+    in Sending: a mail is never marked Sent without proof, nor resent on a guess.
+    Returns how many still need review."""
     rows = _stuck_rows()
     if not rows:
         return 0
@@ -426,19 +450,27 @@ def reconcile_sending(mailer, mailboxes):
     for strategy, lead_id, to, sender, message_id, token, started, subject in rows:
         name = f"{strategy}:{lead_id}"
         account = by_email.get((sender or "").lower())
-        found = False
+        state = "unknown"
         if account is not None:
             try:
-                found = _found_in_sent(mailer, account, to, message_id, started, subject)
+                state = _sent_state(mailer, account, to, message_id, started, subject)
             except Exception as exc:
                 print(f"WARN {name}: Sent check failed for {account.email}: {exc}")
-        if found and _persist(mark_sent, strategy, lead_id, token=token):
+        if state == "found" and _persist(mark_sent, strategy, lead_id, token=token):
             print(f"RECOVERED {name}: found in {account.email} Sent, marked Sent")
             continue
+        age = _minutes_since(started, now)
+        if state == "absent" and age >= RETRY_AFTER_MINUTES:
+            _persist(release, dict(strategy=strategy, id=lead_id), "Scheduled", token=token)
+            print(f"RETRY {name}: not in {account.email} Sent {int(age)} min after the attempt, "
+                  "so it was never sent. Back to Scheduled.")
+            continue
         remaining += 1
-        print(f"::warning::{name} is still in Sending (sender {sender or 'unknown'}): it was not found "
-              "in Sent. Check that mailbox, then run campaign.py --resolve-sending "
-              f"{strategy} {lead_id} sent|retry.")
+        why = ("not in Sent yet; retried automatically once it is "
+               f"{RETRY_AFTER_MINUTES} min old" if state == "absent"
+               else "its Sent folder could not be checked")
+        print(f"::warning::{name} is still in Sending (sender {sender or 'unknown'}): {why}. "
+              f"To settle it by hand: campaign.py --resolve-sending {strategy} {lead_id} sent|retry.")
     return remaining
 
 
