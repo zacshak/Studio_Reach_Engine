@@ -677,14 +677,15 @@ test('campaign search, filters and sorting narrow and order the leads', async ()
     { strategy: 's18', id: 2, studio: 'Alpha Works', best_email: 'b@alpha.test', state: 'CA', status: 'Likely studio (check)', flags: 'Already in tracker; Check site before sending', registered_date: null, what_they_make: 'puzzle' },
     { strategy: 's18', id: 3, studio: 'Mid Studio', best_email: 'c@mid.test', state: 'TX', status: 'Confirmed game studio', flags: 'Check site before sending', registered_date: '2026-09-01', what_they_make: 'racing sim' },
   ])}`);
+  run("campView.strategy='s18'");   // the table lists the leads of the open campaign
   const ids = () => Array.from(run('campRows().map(x => x.id)'));
   assert.deepEqual(ids(), [1, 2, 3]);
   run("campSort.key='studio'"); assert.deepEqual(ids(), [2, 3, 1]);
   run("campSort.key='registered_date';campSort.dir=-1"); assert.deepEqual(ids(), [3, 1, 2], 'blank dates stay last');
   run("campSort.key='id';campSort.dir=1;campFilter.q='RACING tx'"); assert.deepEqual(ids(), []);
   run("campFilter.q='racing'"); assert.deepEqual(ids(), [1, 3]);
-  run("campFilter.q='';campFilter.state='TX';campFilter.flags='any'"); assert.deepEqual(ids(), [3]);
-  run("campFilter.state='';campFilter.flags='none'"); assert.deepEqual(ids(), [1]);
+  run("campFilter.q='';campFilter.fields.state='TX';campFilter.flags='any'"); assert.deepEqual(ids(), [3]);
+  run("campFilter.fields.state='';campFilter.flags='none'"); assert.deepEqual(ids(), [1]);
   run("campFilter.flags='Already in tracker'"); assert.deepEqual(ids(), [2]);
 });
 
@@ -701,7 +702,7 @@ test('campaign leads are counted on the review tabs by mail stage, and a sent ma
   assert.deepEqual([ids('accepted'), ids('mail'), ids('scheduled'), ids('pending')], [[1, 2], [3], [4], []]);
   assert.deepEqual(Array.from(run('C.map(campStage)')), ['Verifying', 'Accepted', 'Drafted', 'Scheduled', 'Replied', 'Sent', 'New', 'New']);
   assert.deepEqual(Array.from(run('C.filter(campHeld).map(x => x.id)')), [7, 8]);
-  run("campFilter.stage='Replied'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [5]);
+  run("campView.strategy='s18';campFilter.stage='Replied'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [5]);
   run("tab='mail'"); assert.equal(run('campMode()'), false, 'review tabs open on the Steam cards');
   run("viewKind.mail='campaign'"); assert.equal(run('campMode()'), true);
   run("tab='pending'"); assert.equal(run('campMode()'), false);
@@ -737,6 +738,7 @@ test('rejected campaign studios are kept out of the table and the tab count, and
     { strategy: 's18', id: 1, studio: 'A', mail_status: 'New' }, { strategy: 's18', id: 2, studio: 'B', mail_status: 'Rejected', reject_reason: 'too big' },
     { strategy: 's18', id: 3, studio: 'C', mail_status: 'Sent' }, { strategy: 's18', id: 4, studio: 'D', mail_status: 'Rejected' },
   ])}`);
+  run("campView.strategy='s18'");
   const ids = () => Array.from(run('campRows().map(x => x.id)'));
   assert.deepEqual(ids(), [1, 3]);
   run("campShowRejected = true"); assert.deepEqual(ids(), [2, 4]);
@@ -744,6 +746,57 @@ test('rejected campaign studios are kept out of the table and the tab count, and
   run("campFilter.q = ''; campShowRejected = false");
   assert.match(run('campTiles()'), /<b>2<\/b><span>Rejected<\/span>/);
   assert.match(run('campTiles()'), /<b>1<\/b><span>Not mailed yet<\/span>/);
+});
+
+test('a campaign shows its own columns and words; the leads of another campaign stay out of its table', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  await run('load()');
+  run(`CAMPS = ${JSON.stringify([
+    { strategy: 's18', name: 'Strategy 18', status: 'Active', config: { legacy: true, labels: { name: 'Studio', about: 'What they make', noun: 'studios' },
+      fields: [{ key: 'state', label: 'State', show: true, filter: true }, { key: 'registered_date', label: 'Registered', show: true }, { key: 'founders', label: 'Founders' }] } },
+    { strategy: 'pubs', name: 'Publishers', status: 'Completed', config: { labels: { name: 'Publisher', about: 'About', noun: 'publishers' },
+      fields: [{ key: 'team_size', label: 'Team size', show: true }, { key: 'country', label: 'Country', show: true, filter: true }, { key: 'notes', label: 'Notes' }] } },
+  ])}`);
+  run(`C = ${JSON.stringify([
+    { strategy: 's18', id: 1, studio: 'Zeta', state: 'TX', registered: '2026-03-01 (filed)', mail_status: 'New', custom: {} },
+    { strategy: 'pubs', id: 1, studio: 'Acme', mail_status: 'New', custom: { team_size: '12', country: 'Germany', notes: 'likes sims' } },
+    { strategy: 'pubs', id: 2, studio: 'Bolt', mail_status: 'Sent', replied: true, sender: 'a@x.test', mail_template: 1, custom: { team_size: '4', country: 'France' } },
+    { strategy: 'pubs', id: 3, studio: 'Cedar', mail_status: 'Bounced', sender: 'a@x.test', mail_template: 2, custom: { team_size: '30', country: 'France' } },
+  ])}`);
+  const cols = () => Array.from(run('campCols(campNow()).map(c => c[1])'));
+  run("campView.strategy='s18'");
+  assert.deepEqual(cols(), ['#', 'Studio', 'What they make', 'State', 'Registered', 'Mail', 'Flags']);
+  assert.equal(run("campVal(C[0], 'registered_date')"), '2026-03-01 (filed)', 'falls back to the registered text');
+  assert.deepEqual(Array.from(run('campRows().map(x => x.studio)')), ['Zeta']);
+  run("campView.strategy='pubs'");
+  assert.deepEqual(cols(), ['#', 'Publisher', 'Team size', 'Country', 'Mail'], 'no description or flags column when no lead has one');
+  assert.deepEqual(Array.from(run('campRows().map(x => x.studio)')), ['Acme', 'Bolt', 'Cedar']);
+  run("campSort.key='team_size'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [2, 1, 3], 'numbers in text sort as numbers');
+  run("campSort.key='id';campFilter.fields.country='France'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [2, 3]);
+  run("campFilter.fields={};campFilter.q='sims'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [1], 'search reads the custom fields');
+  run("campFilter.q=''");
+  const stats = run('campStats(campLeads())');
+  assert.deepEqual([stats.leads, stats.todo, stats.out, stats.replied, stats.bounced, stats.replyRate], [3, 1, 2, 1, 1, 0.5]);
+  assert.deepEqual([run('pct(0.5)'), run('pct(0.034)'), run('pct(null)'), run('pct(0)')], ['50%', '3.4%', '–', '0%']);
+  // a campaign that is gone (or was never there) falls back to the list instead of an empty table
+  run("campView.strategy='nope'"); assert.equal(run('campNow()'), null);
+});
+
+test('pasted or uploaded rows are read as CSV, TSV or semicolon files, with quotes, line breaks and a BOM', async () => {
+  const { run } = fixture(async () => response(emptyState));
+  const parse = text => JSON.parse(run(`JSON.stringify(parseDelimited(${JSON.stringify(text)}))`));
+  assert.deepEqual(parse('\uFEFFName,Email,Notes\r\n"Acme, Inc.",hi@acme.test,"said ""hi""\nthen left"\r\n\r\n ,, \nBolt,b@bolt.test,'),
+    [['Name', 'Email', 'Notes'], ['Acme, Inc.', 'hi@acme.test', 'said "hi"\nthen left'], ['Bolt', 'b@bolt.test', '']]);
+  assert.deepEqual(parse('Name\tEmail\nAcme, Inc.\thi@acme.test'), [['Name', 'Email'], ['Acme, Inc.', 'hi@acme.test']]);
+  assert.deepEqual(parse('Name;Email\nAcme;hi@acme.test'), [['Name', 'Email'], ['Acme', 'hi@acme.test']]);
+  assert.deepEqual(parse(''), []);
+  run("campImport = { step: 'pick' }");
+  run(`campImportRead(${JSON.stringify('Studio name,E-mail,Backup Email,Site URL,About,Team\nAcme,hi@acme.test,ceo@acme.test;x@acme.test,acme.test,Makes games,4')})`);
+  assert.deepEqual(Array.from(run('campImport.map')), ['name', 'email', 'email', 'website', 'about', 'custom']);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(campImportLeads())')),
+    [{ name: 'Acme', emails: ['hi@acme.test', 'ceo@acme.test', 'x@acme.test'], website: 'acme.test', about: 'Makes games', custom: { Team: '4' } }]);
+  run("campImport = { step: 'pick' }"); run("campImportRead('just one line')");
+  assert.match(run('campImport.error'), /header row and at least one lead/);
 });
 
 test('the campaign table source has no template slot left inside a plain string', () => {

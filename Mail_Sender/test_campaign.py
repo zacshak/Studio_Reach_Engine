@@ -166,6 +166,59 @@ class Send(CampaignCase):
             self.assertEqual(conn.execute("SELECT campaign, note FROM direct_outreach").fetchone(),
                              ("Strategy 18", "cc jobs@x.co"))
 
+    def campaign_row(self, strategy, name, status="Active"):
+        with closing(pipeline._rw()) as conn:
+            conn.execute("INSERT INTO campaigns (strategy, name, status) VALUES (?,?,?) ON CONFLICT(strategy) "
+                         "DO UPDATE SET name=excluded.name, status=excluded.status", (strategy, name, status))
+            conn.commit()
+
+    def other_lead(self, strategy, lead_id, to):
+        with closing(pipeline._rw()) as conn:
+            conn.execute("INSERT INTO research_campaign (strategy, id, studio, best_email, mail_status, to_email, "
+                         "mail_subject, mail_body, status_at, custom) VALUES (?,?,?,?,'Scheduled',?,?,'Body',"
+                         "'2026-12-16 00:00:00','{\"country\":\"Germany\"}')",
+                         (strategy, lead_id, f"Publisher {lead_id}", to, to, f"Hello {lead_id}"))
+            conn.commit()
+
+    def status_of(self, strategy, lead_id):
+        with closing(pipeline._ro()) as conn:
+            return conn.execute("SELECT mail_status FROM research_campaign WHERE strategy=? AND id=?",
+                                (strategy, lead_id)).fetchone()[0]
+
+    def test_a_paused_or_completed_campaign_keeps_its_approved_mails_and_the_others_still_send(self):
+        self.scheduled(1, "amy@x.co")
+        self.other_lead("pubs", 1, "bob@pub.co")
+        self.other_lead("done", 1, "cat@done.co")
+        self.campaign_row("pubs", "Publishers", "Paused")
+        self.campaign_row("done", "Finished", "Completed")
+        fake = Fake([account("me@mail.co", 20)])
+        stats = self.send(fake)
+        self.assertEqual(stats["sent"], 1)
+        self.assertEqual([m["to"] for m in fake.sent], ["amy@x.co"])
+        self.assertEqual((self.status_of("strategy18", 1), self.status_of("pubs", 1), self.status_of("done", 1)),
+                         ("Sent", "Scheduled", "Scheduled"))
+        # resumed: its mail goes out on the next run, registered under the campaign's own name
+        self.campaign_row("pubs", "Publishers", "Active")
+        self.assertEqual(self.send(fake)["sent"], 1)
+        self.assertEqual(fake.sent[-1]["to"], "bob@pub.co")
+        self.assertEqual((self.status_of("pubs", 1), self.status_of("done", 1)), ("Sent", "Scheduled"))
+        with closing(pipeline._ro()) as conn:
+            self.assertEqual(conn.execute("SELECT campaign FROM direct_outreach ORDER BY id").fetchall(),
+                             [("Strategy 18",), ("Publishers",)])
+
+    def test_the_schema_step_adds_the_campaigns_table_and_custom_column_to_an_older_database(self):
+        with closing(pipeline._rw()) as conn:
+            conn.execute("DROP TABLE campaigns")
+            conn.execute("ALTER TABLE research_campaign DROP COLUMN custom")
+            conn.commit()
+        campaign._ready = None
+        self.scheduled(1, "amy@x.co")          # lead() works on the older shape
+        campaign.ensure_schema()
+        with closing(pipeline._ro()) as conn:
+            self.assertIn("custom", [c[1] for c in conn.execute("PRAGMA table_info(research_campaign)")])
+            self.assertEqual(conn.execute("SELECT count(*) FROM campaigns").fetchone()[0], 0)
+        self.assertEqual([lead["id"] for lead in campaign.scheduled_leads()], [1])
+
     def test_stops_when_every_account_is_at_its_cap(self):
         for i in (1, 2, 3):
             self.scheduled(i, f"a{i}@x.co")

@@ -127,7 +127,7 @@
   .ctable td.make { min-width: 240px; color: #c9d1dc; }
   .ctable td.nowrap { white-space: nowrap; }
   .pill.ok { background: #064e3b; color: #a7f3d0; white-space: nowrap; }
-  .pill.check { background: #3b2f0b; color: #fde68a; white-space: nowrap; }
+  .pill.unsure { background: #3b2f0b; color: #fde68a; white-space: nowrap; }
   .pill.flag { background: #4a1d1d; color: #fecaca; display: inline-block; margin: 0 .2rem .2rem 0; white-space: nowrap; }
   .ctable td .note { color: #fde68a; font-size: .82rem; margin-top: .2rem; }
   .ctable td.pick, .ctable th.pick { width: 1.6rem; padding-right: 0; cursor: default; }
@@ -136,6 +136,40 @@
   .cbar button:hover:not(:disabled), .cstage button:hover:not(:disabled), .ccard .acts button:hover:not(:disabled), .ctable td button:hover:not(:disabled) { border-color: #3b82f6; }
   .cbar button:disabled, .cstage button:disabled, .ccard .acts button:disabled { opacity: .5; cursor: not-allowed; }
   .cbar button.go, .cstage button.go, .ccard .acts button.go { background: #14532d; border-color: #166534; color: #bbf7d0; }
+  .chead { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .7rem; }
+  .chead .cname { font-size: 1.05rem; color: #fff; }
+  .chead .ctabs { display: flex; gap: .4rem; margin-left: auto; flex-wrap: wrap; }
+  .chead button { background: none; border: 1px solid #262b36; color: #9aa4b2; padding: .3rem .8rem;
+    border-radius: 999px; cursor: pointer; font: inherit; font-size: .88rem; }
+  .chead button:hover { border-color: #3b82f6; }
+  .chead button.on { background: #1b2330; color: #fff; border-color: #3b82f6; }
+  .pill.cs-Active { background: #064e3b; color: #a7f3d0; }
+  .pill.cs-Paused { background: #3b2f0b; color: #fde68a; }
+  .pill.cs-Completed { background: #262b36; color: #c9d1dc; }
+  .ctable.clist td.num, .ctable.cstat td.num { color: #e6e6e6; text-align: right; }
+  .ctable.clist th:nth-child(n+3), .ctable.cstat th:nth-child(n+2) { text-align: right; }
+  .ctable.clist td .meta { margin: .15rem 0 0; font-weight: 400; }
+  .ctable.cstat tbody tr, .ctable.cfields tbody tr { cursor: default; }
+  .ctable.cstat th, .ctable.cfields th { cursor: default; }
+  .ctable.cfields td { vertical-align: middle; }
+  #campPane h3 { font-size: .9rem; color: #9aa4b2; margin: 1.2rem 0 .5rem; font-weight: 600; }
+  .cform { display: flex; flex-direction: column; gap: .8rem; max-width: 900px; }
+  .cform label { display: flex; flex-direction: column; gap: .3rem; font-size: .88rem; color: #c9d1dc; }
+  .cform label .meta { margin: 0; font-size: .8rem; }
+  .cform label.tick, .ctable label.tick { flex-direction: row; align-items: center; gap: .35rem; white-space: nowrap; }
+  .cform input[type=text], .cform input[type=number], .cform select, .cform textarea, .cform input[type=file], .ctable.cfields select {
+    background: #161b26; color: #e6e6e6; border: 1px solid #262b36; border-radius: 8px; padding: .45rem .6rem; font: inherit; font-size: .9rem; }
+  .cform textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .84rem; line-height: 1.45; resize: vertical; }
+  .cform input:focus, .cform select:focus, .cform textarea:focus { outline: none; border-color: #3b82f6; }
+  .cform .grid { display: grid; grid-template-columns: 2fr 1fr; gap: .8rem; }
+  .cform .grid.three { grid-template-columns: repeat(3, 1fr); }
+  @media (max-width: 640px) { .cform .grid, .cform .grid.three { grid-template-columns: 1fr; } }
+  .cform .acts { display: flex; gap: .5rem; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+  .cform .acts .meta { margin: 0 auto 0 0; }
+  .cform .acts button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36; border-radius: 8px; padding: .45rem .9rem; cursor: pointer; font: inherit; font-size: .9rem; }
+  .cform .acts button.go { background: #14532d; border-color: #166534; color: #bbf7d0; }
+  .cform .acts button:disabled { opacity: .5; cursor: not-allowed; }
+  .note.warn { color: #fde68a; font-size: .86rem; margin: .5rem 0; }
   .pill.st-New { background: #262b36; color: #c9d1dc; }
   .pill.st-Verifying, .pill.st-Sending { background: #3b2f0b; color: #fde68a; }
   .pill.st-Accepted, .pill.st-Drafted { background: #1e3a8a; color: #bfdbfe; }
@@ -616,7 +650,7 @@ function render() {
     const count = b.querySelector("b");
     // Replies tab: unread replies only, so a new reply stands out. Campaign tab: leads that
     // still need work (not mailed yet, verifying, accepted or drafted), like the other tabs.
-    if (count) count.textContent = t === "campaign" ? (C ? C.filter((x) => CAMP_OPEN.includes(campStage(x))).length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
+    if (count) count.textContent = t === "campaign" ? (C ? C.filter((x) => CAMP_OPEN.includes(campStage(x)) && CAMPS.find((c) => c.strategy === x.strategy)?.status !== "Completed").length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
   });
   const view = $("#view");
   view.className = tab === "campaign" ? "wide" : "";
@@ -812,17 +846,27 @@ async function connectMicrosoft(email) {
 }
 function openTab(t) { tab = t; shot = 0; armed = null; showAll = false; render(); }
 
-// ---- Campaign view: research leads in a table; click a row for its full write-up ----
-let C = null;                 // /api/campaign leads (null until loaded)
+// ---- Campaign view: the list of campaigns, then one campaign's leads, sequence, settings and
+// analytics. A campaign's config says what its leads are called and which fields they have. ----
+let C = null;                 // /api/campaign leads of every campaign (null until loaded)
+let CAMPS = [];               // /api/campaign campaigns
+const campView = { strategy: null, tab: "leads" };   // strategy null: the list of campaigns
+const campNow = () => CAMPS.find((c) => c.strategy === campView.strategy) || null;
+const campLeads = () => (C || []).filter((x) => x.strategy === campView.strategy);
+// A lead's value for a field: one of its own columns, else the campaign's custom field.
+const campVal = (x, key) => (key === "registered_date" ? x.registered_date || x.registered || "" : x[key] ?? x.custom?.[key] ?? "");
+function campCols(camp) {
+  const leads = campLeads(), L = camp.config.labels;
+  return [["id", "#"], ["studio", L.name], ...(camp.config.legacy || leads.some((x) => x.what_they_make) ? [["what_they_make", L.about]] : []),
+    ...camp.config.fields.filter((f) => f.show).map((f) => [f.key, f.label]), ["stage", "Mail"],
+    ...(camp.config.legacy || leads.some((x) => x.flags || x.tracker_match) ? [["flags", "Flags"]] : [])];
+}
 let campError = "", campLoading = false;
 let campOpen = null;          // "strategy:id" of the lead shown in the side panel
 let campShown = [];           // the filtered, sorted rows currently in the table
-const campFilter = { q: "", stage: "", strategy: "", status: "", state: "", email_type: "", flags: "" };
+const campFilter = { q: "", stage: "", flags: "", fields: {} };   // fields: {field key: value}
 const campSort = { key: "id", dir: 1 };
 const campDocs = new Map();   // details_key|researched_at -> markdown text
-const CAMP_COLS = [["id", "#"], ["studio", "Studio"],
-  ["what_they_make", "What they make"], ["state", "State"], ["registered_date", "Registered"],
-  ["stage", "Mail"], ["status", "Status"], ["flags", "Flags"]];
 const campKey = (x) => `${x.strategy}:${x.id}`;
 let campVersion = 0;          // bumped on every load, so the table repaints when data changes
 let campShowRejected = false; // the table shows either the live studios or only the rejected ones
@@ -947,14 +991,15 @@ function renderCampStage(view) {
   const leads = campStageSorted();
   const dis = campBusy ? "disabled" : "";
   const card = (x) => {
-    const stage = campStage(x), key = escapeHtml(campKey(x));
+    const stage = campStage(x), key = escapeHtml(campKey(x)), camp = CAMPS.find((c) => c.strategy === x.strategy);
     const b = (label, action, cls = "") => `<button class="${cls}" ${dis} onclick="campDo('${action}','${key}')">${label}</button>`;
     const acts = stage === "Drafted" ? b("Reject", "reject") + b("New draft", "redraft") + b("✅ Approve", "approve", "go")
       : stage === "Scheduled" ? b("Unschedule", "unschedule")
       : stage === "Accepted" ? b("Reject", "reject") : "";
     return `<div class="ccard">
       <h3><a onclick="openCamp('${key}')">${escapeHtml(x.studio)}</a> <span class="pill st-${stage}">${stage === "Verifying" ? "Verifying email" : stage}</span>
-        <span class="pill direct">${escapeHtml(x.strategy)}</span></h3>
+        <span class="pill direct">${escapeHtml(camp?.name || x.strategy)}</span>${camp && camp.status !== "Active" && ["Scheduled", "Drafted"].includes(stage)
+          ? ` <span class="pill cs-${camp.status}" title="Approved mails of this campaign wait until it is Active again">${camp.status}: not sending</span>` : ""}</h3>
       <div class="meta">${escapeHtml(x.what_they_make || "")}</div>
       ${campRecipients(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
       ${x.mail_subject && stage !== "Accepted" && stage !== "Verifying" ? `<div class="subj">${escapeHtml(x.mail_subject)}</div><div class="text">${escapeHtml(x.mail_body || "")}</div>` : ""}
@@ -971,13 +1016,13 @@ function campTiles() {
   const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
   for (const x of C) n[campStage(x)]++;
   const tile = (stage, label, go) => `<button class="tile" onclick="${go}"><b>${n[stage]}</b><span>${label}</span></button>`;
-  const table = (stage) => `campShowRejected=false;campFilter.stage='${stage}';openTab('campaign')`;
+  const table = (stage) => `campGoStage('${stage}')`;
   const cards = (t) => `viewKind.${t}='campaign';openTab('${t}')`;
-  return `<h2>Campaign</h2>` + tile("New", "Not mailed yet", table("New")) + tile("Verifying", "Verifying email", cards("accepted")) +
+  return `<h2>${CAMPS.length > 1 ? "Campaigns (all together)" : "Campaign"}</h2>` + tile("New", "Not mailed yet", table("New")) + tile("Verifying", "Verifying email", cards("accepted")) +
     tile("Accepted", "Accepted", cards("accepted")) + tile("Drafted", "Drafted", cards("mail")) + tile("Scheduled", "Scheduled", cards("scheduled")) +
     (n.Sending ? tile("Sending", "Sending", cards("scheduled")) : "") + tile("Sent", "Sent, no reply", table("Sent")) +
     tile("Replied", "Replied", table("Replied")) + tile("Bounced", "Bounced", table("Bounced")) +
-    tile("Rejected", "Rejected", "campShowRejected=true;campFilter.stage='';openTab('campaign')");
+    tile("Rejected", "Rejected", "campGoStage('', true)");
 }
 // A load asked for while one is running would return the state from before a change just
 // made (an Approve click during the 45 s refresh), so it waits and then loads again.
@@ -992,7 +1037,7 @@ async function loadCampaign() {
     const r = await fetch("/api/campaign", { signal: AbortSignal.timeout(30000), cache: "no-store" });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || r.status);
-    C = body.leads || []; campError = ""; campVersion++;
+    C = body.leads || []; CAMPS = body.campaigns || []; campError = ""; campVersion++;
   } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
   finally { campLoading = false; render(); }
   if (campReload) {
@@ -1005,79 +1050,182 @@ async function loadCampaign() {
 let campReloadDone = () => {};
 function campRows() {
   const words = campFilter.q.toLowerCase().split(/\s+/).filter(Boolean);
-  const rows = C.filter((x) => {
-    for (const k of ["strategy", "status", "state", "email_type"]) if (campFilter[k] && x[k] !== campFilter[k]) return false;
+  const rows = campLeads().filter((x) => {
+    for (const [k, v] of Object.entries(campFilter.fields)) if (v && String(campVal(x, k)) !== v) return false;
     if ((campStage(x) === "Rejected") !== campShowRejected) return false;
     if (campFilter.stage && campStage(x) !== campFilter.stage) return false;
     if (campFilter.flags === "none" ? x.flags : campFilter.flags === "any" ? !x.flags
       : campFilter.flags && !(x.flags || "").split("; ").includes(campFilter.flags)) return false;
     if (!words.length) return true;
-    const text = [x.studio, x.best_email, x.what_they_make, x.founders, x.website, x.steam_game, x.platforms]
+    const text = [x.studio, x.best_email, x.what_they_make, x.founders, x.website, x.steam_game, x.platforms, ...Object.values(x.custom || {})]
       .filter(Boolean).join(" ").toLowerCase();
     return words.every((w) => text.includes(w));
   });
   const { key, dir } = campSort;
-  const value = (x) => (key === "stage" ? CAMP_STAGES.indexOf(campStage(x)) : x[key]);
+  const value = (x) => (key === "stage" ? CAMP_STAGES.indexOf(campStage(x)) : key === "id" ? x.id : (campVal(x, key) === "" ? null : campVal(x, key)));
   return rows.sort((a, b) => {
     const va = value(a), vb = value(b);
     if (va == null || vb == null) return (va == null) - (vb == null) || a.id - b.id;   // blanks last
-    return (typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), undefined, { sensitivity: "base" })) * dir || a.id - b.id;
+    return (typeof va === "number" ? va - vb : String(va).localeCompare(String(vb), undefined, { sensitivity: "base", numeric: true })) * dir || a.id - b.id;
   });
 }
-function campOptions(key, label, values, extra = []) {
+function campOptions(key, label, values, extra = [], field = false) {
   const options = [["", label], ...extra, ...values.map((v) => [v, v])];
-  return `<select aria-label="${label}" onchange="campFilter.${key}=this.value;paintCampRows()">${options.map(([v, l]) =>
-    `<option value="${escapeHtml(v)}" ${campFilter[key] === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>`;
+  const now = field ? campFilter.fields[key] || "" : campFilter[key];
+  const set = field ? `campFilter.fields['${key}']=this.value` : `campFilter.${key}=this.value`;
+  return `<select aria-label="${escapeHtml(label)}" onchange="${set};paintCampRows()">${options.map(([v, l]) =>
+    `<option value="${escapeHtml(v)}" ${now === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>`;
+}
+// Opens a campaign (or the list of campaigns when strategy is null) on one of its tabs.
+function campGo(strategy, pane = "leads", stage = "", rejected = false) {
+  if (campOpen) closeCamp();
+  campView.strategy = strategy; campView.tab = pane;
+  Object.assign(campFilter, { q: "", stage, flags: "", fields: {} });
+  campSort.key = "id"; campSort.dir = 1;
+  campShowRejected = rejected; campPicked.clear(); campImport = null; campForm = null; campTpl = null;
+  if (tab !== "campaign") openTab("campaign"); else render();
+}
+function campPane(key) { if (campOpen && key !== "leads") closeCamp(); campView.tab = key; campImport = null; render(); }
+// From a Home tile: straight into the campaign when there is only one, else the list.
+function campGoStage(stage, rejected = false) {
+  const withLeads = CAMPS.filter((c) => C.some((x) => x.strategy === c.strategy));
+  if (withLeads.length === 1) campGo(withLeads[0].strategy, "leads", stage, rejected); else campGo(null);
+}
+function campStats(leads) {
+  const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
+  for (const x of leads) n[campStage(x)]++;
+  const out = n.Sent + n.Replied + n.Bounced;   // mails that left
+  return { n, leads: leads.length - n.Rejected, todo: n.New, working: n.Verifying + n.Accepted + n.Drafted,
+    queued: n.Scheduled + n.Sending, out, replied: n.Replied, bounced: n.Bounced,
+    replyRate: out ? n.Replied / out : null, bounceRate: out ? n.Bounced / out : null };
+}
+const pct = (v) => (v == null ? "–" : `${(v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0)}%`);
+let campNewName = "";
+async function campPost(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(out.error || r.status);
+  return out;
+}
+async function campCreate() {
+  const name = campNewName.trim();
+  if (!name || campBusy) return;
+  campBusy = true; render();
+  try {
+    const out = await campPost("/api/campaigns/save", { name });
+    campNewName = "";
+    campBusy = false;
+    await loadCampaign();
+    campGo(out.campaign.strategy, "settings");
+    toast(`Campaign "${out.campaign.name}" created. Set it up, then import leads.`, "info");
+  } catch (e) { campBusy = false; toast(`Could not create the campaign: ${e.message}`); render(); }
+}
+// The list of campaigns: one row each, with where its leads are and how its mails did.
+function renderCampList(view) {
+  const c = S.counts || {};
+  const steamOut = (c.sent || 0) + (c.replied || 0) + (c.bounced || 0);
+  const cell = (v) => `<td class="num">${v}</td>`;
+  const steam = `<tr onclick="openTab('home')"><td class="studio">🎮 Steam games<div class="meta">Leads found by the Steam scan. Reviewed in the tabs above.</div></td>
+    <td><span class="pill cs-Active">Built in</span></td>${cell((c.passed || 0) + (c.accepted || 0) + (c.drafted || 0) + (c.scheduled || 0) + steamOut)}
+    ${cell(c.passed || 0)}${cell((c.verifying || 0) + (c.accepted || 0) + (c.drafted || 0))}${cell((c.scheduled || 0) + (c.sending || 0))}
+    ${cell(steamOut)}${cell(c.replied || 0)}${cell(pct(steamOut ? (c.replied || 0) / steamOut : null))}${cell(c.bounced || 0)}</tr>`;
+  const rows = CAMPS.map((camp) => {
+    const s = campStats(C.filter((x) => x.strategy === camp.strategy));
+    return `<tr onclick="campGo('${escapeHtml(camp.strategy)}')"><td class="studio">${escapeHtml(camp.name)}${camp.description
+      ? `<div class="meta">${escapeHtml(camp.description)}</div>` : ""}</td>
+      <td><span class="pill cs-${camp.status}">${camp.status}</span></td>${cell(s.leads)}${cell(s.todo)}${cell(s.working)}${cell(s.queued)}
+      ${cell(s.out)}${cell(s.replied)}${cell(pct(s.replyRate))}${cell(s.bounced)}</tr>`;
+  }).join("");
+  const html = `<div class="cbar">
+      <input type="text" id="campNewName" placeholder="New campaign name…" aria-label="New campaign name" maxlength="80"
+        value="${escapeHtml(campNewName)}" oninput="campNewName=this.value" onkeydown="if(event.key==='Enter')campCreate()">
+      <button class="go" ${campBusy ? "disabled" : ""} onclick="campCreate()">＋ New campaign</button>
+      <span class="meta">${CAMPS.length} campaign${CAMPS.length === 1 ? "" : "s"}</span></div>
+    <div class="cwrap"><table class="ctable clist"><thead><tr><th>Campaign</th><th>Status</th><th>Leads</th><th>Not mailed</th>
+      <th>In progress</th><th>Scheduled</th><th>Sent</th><th>Replied</th><th>Reply rate</th><th>Bounced</th></tr></thead>
+      <tbody>${steam}${rows || '<tr><td colspan="10" class="empty">No campaigns yet. Name one above to start.</td></tr>'}</tbody></table></div>`;
+  view.dataset.camp = "list";
+  const typing = document.activeElement?.id === "campNewName";
+  if (typing && view.querySelector(".clist")) return;   // do not repaint under the cursor
+  paint(view, html);
+}
+function campHead(camp) {
+  const n = campLeads().filter((x) => campStage(x) !== "Rejected").length;
+  const t = (key, label) => `<button class="${campView.tab === key ? "on" : ""}" onclick="campPane('${key}')">${label}</button>`;
+  return `<button onclick="campGo(null)">← Campaigns</button><b class="cname">${escapeHtml(camp.name)}</b>
+    <span class="pill cs-${camp.status}">${camp.status}</span>
+    <span class="ctabs">${t("leads", `Leads ${n}`)}${t("sequence", "Sequence")}${t("settings", "Settings")}${t("analytics", "Analytics")}</span>`;
 }
 function renderCampaign(view) {
   if (C === null) {
     if (!campLoading && !campError) loadCampaign();
-    renderedHTML = null;
-    view.innerHTML = `<div class="empty">${escapeHtml(campError || "Loading campaign…")}</div>`;
+    renderedHTML = null; delete view.dataset.camp;
+    view.innerHTML = `<div class="empty">${escapeHtml(campError || "Loading campaigns…")}</div>`;
     return;
   }
-  if (view.querySelector("#campBody")) { paintCampRows(); return; }   // keep the search box and its focus
-  const uniq = (k) => [...new Set(C.map((x) => x[k]).filter(Boolean))].sort();
-  const flags = [...new Set(C.flatMap((x) => (x.flags || "").split("; ")).filter(Boolean))].sort();
-  const strategies = uniq("strategy");
-  renderedHTML = null;
-  view.innerHTML = `
+  if (campView.strategy && !campNow()) campView.strategy = null;
+  if (!campView.strategy) { renderCampList(view); return; }
+  const camp = campNow(), shell = `${camp.strategy}|${campView.tab}`;
+  if (view.dataset.camp !== shell || !view.querySelector("#campPane")) {
+    view.dataset.camp = shell; renderedHTML = null;
+    view.innerHTML = '<div class="chead" id="campHead"></div><div id="campPane"></div>';
+  }
+  const head = campHead(camp), box = $("#campHead");
+  if (box.dataset.html !== head) { box.dataset.html = head; box.innerHTML = head; }
+  ({ leads: paneLeads, sequence: paneSequence, settings: paneSettings, analytics: paneAnalytics })[campView.tab]($("#campPane"), camp);
+}
+// Paints a pane only when what it shows has changed, so a refresh does not wipe a form.
+function paneOnce(pane, signature, html) {
+  if (pane.dataset.sig === signature) return false;
+  pane.dataset.sig = signature; pane.innerHTML = html();
+  return true;
+}
+function paneLeads(pane, camp) {
+  if (campImport) { paneImport(pane, camp); return; }
+  const leads = campLeads();
+  const uniq = (k) => [...new Set(leads.map((x) => String(campVal(x, k))).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const flags = [...new Set(leads.flatMap((x) => (x.flags || "").split("; ")).filter(Boolean))].sort();
+  const cols = campCols(camp), L = camp.config.labels;
+  const filters = camp.config.fields.filter((f) => f.filter).map((f) => [f, uniq(f.key)]).filter(([, values]) => values.length > 1 && values.length <= 80);
+  // the skeleton is rebuilt when the columns or filter choices change, never on a plain refresh
+  const skeleton = "leads|" + JSON.stringify([cols, filters, flags]);
+  paneOnce(pane, skeleton, () => `
     <div class="cbar">
-      <input type="search" placeholder="Search studio, email, game, founder…" aria-label="Search leads"
+      <input type="search" placeholder="Search ${escapeHtml(L.noun)}…" aria-label="Search leads"
         value="${escapeHtml(campFilter.q)}" oninput="campFilter.q=this.value;paintCampRows()">
       ${campOptions("stage", "All mail stages", CAMP_STAGES.filter((s) => s !== "Rejected"))}
-      ${strategies.length > 1 ? campOptions("strategy", "All batches", strategies) : ""}
-      ${campOptions("status", "All statuses", uniq("status"))}
-      ${campOptions("state", "All states", uniq("state"))}
-      ${campOptions("email_type", "All email types", uniq("email_type"))}
-      ${campOptions("flags", "Any flags or none", flags, [["none", "No flags"], ["any", "Has a flag"]])}
+      ${filters.map(([f, values]) => campOptions(f.key, `Any ${f.label.toLowerCase()}`, values, [], true)).join("")}
+      ${flags.length ? campOptions("flags", "Any flags or none", flags, [["none", "No flags"], ["any", "Has a flag"]]) : ""}
       <button class="go" id="campAccept" onclick="campAcceptPicked()">✅ Accept selected</button>
       <button id="campRejectedToggle" onclick="setCampRejected(!campShowRejected)"></button>
+      <button onclick="campImportOpen()">⬆ Import leads</button>
       <span class="meta" id="campCount"></span>
     </div>
-    <div class="cwrap"><table class="ctable"><thead><tr><th class="pick"><input type="checkbox" id="campAll" aria-label="Select all shown studios that are not mailed yet"
-      onclick="campPickShown(this.checked)"></th>${CAMP_COLS.map(([k, l]) =>
-      `<th data-k="${k}" onclick="setCampSort('${k}')">${l}<span></span></th>`).join("")}</tr></thead>
-      <tbody id="campBody"></tbody></table></div>`;
-  paintCampRows(true);
+    <div class="cwrap"><table class="ctable"><thead><tr><th class="pick"><input type="checkbox" id="campAll" aria-label="Select all shown ${escapeHtml(L.noun)} that are not mailed yet"
+      onclick="campPickShown(this.checked)"></th>${cols.map(([k, l]) =>
+      `<th data-k="${escapeHtml(k)}" onclick="setCampSort('${escapeHtml(k)}')">${escapeHtml(l)}<span></span></th>`).join("")}</tr></thead>
+      <tbody id="campBody"></tbody></table></div>`) && (campPainted = "");
+  paintCampRows();
 }
 let campPainted = "";
 function paintCampRows(force = false) {
-  const body = $("#campBody");
-  if (!body || !C) return;
+  const body = $("#campBody"), camp = campNow();
+  if (!body || !camp) return;
+  const leads = campLeads(), cols = campCols(camp), noun = camp.config.labels.noun;
   campShown = campRows();
-  const signature = JSON.stringify([campFilter, campSort, campOpen, campVersion, campShown.length, campPicked.size, campBusy, campShowRejected]);
+  const signature = JSON.stringify([camp.strategy, campFilter, campSort, campOpen, campVersion, campShown.length, campPicked.size, campBusy, campShowRejected]);
   if (!force && signature === campPainted) return;
   campPainted = signature;
-  const rejected = C.filter((x) => campStage(x) === "Rejected").length;
-  const pool = campShowRejected ? rejected : C.length - rejected;
-  const noun = campShowRejected ? "rejected" : "studios";
-  $("#campCount").textContent = campShown.length === pool ? `${pool} ${noun}` : `${campShown.length} of ${pool} ${noun}`;
+  const rejected = leads.filter((x) => campStage(x) === "Rejected").length;
+  const pool = campShowRejected ? rejected : leads.length - rejected;
+  const what = campShowRejected ? "rejected" : noun;
+  $("#campCount").textContent = campShown.length === pool ? `${pool} ${what}` : `${campShown.length} of ${pool} ${what}`;
   const toggle = $("#campRejectedToggle");
-  if (toggle) { toggle.textContent = campShowRejected ? "← Back to studios" : `🗑 Rejected (${rejected})`; toggle.classList.toggle("go", campShowRejected); }
+  if (toggle) { toggle.textContent = campShowRejected ? `← Back to ${noun}` : `🗑 Rejected (${rejected})`; toggle.classList.toggle("go", campShowRejected); }
   const all = $("#campAll");
   if (all) all.hidden = campShowRejected;
-  const picked = C.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New").length;
+  const picked = leads.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New").length;
   const accept = $("#campAccept");
   if (accept) { accept.textContent = `✅ Accept selected (${picked})`; accept.disabled = campBusy || !picked; accept.hidden = campShowRejected; }
   const stageSelect = document.querySelector('select[aria-label="All mail stages"]');
@@ -1087,23 +1235,315 @@ function paintCampRows(force = false) {
     th.classList.toggle("on", on);
     th.querySelector("span").textContent = on ? (campSort.dir > 0 ? " ▲" : " ▼") : "";
   });
+  const pills = new Set(camp.config.fields.filter((f) => f.pill).map((f) => f.key));
+  const cell = (x, k) => {
+    const stage = campStage(x), key = escapeHtml(campKey(x));
+    if (k === "id") return `<td class="num">${x.id}</td>`;
+    if (k === "studio") return `<td class="studio">${escapeHtml(x.studio)}${/^https?:\/\//i.test(x.website || "")
+      ? ` <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener" title="Website" onclick="event.stopPropagation()">🔗</a>` : ""}${
+      !cols.some(([c]) => c === "what_they_make") && stage === "Rejected" ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}</td>`;
+    if (k === "what_they_make") return `<td class="make">${escapeHtml(x.what_they_make || "")}${stage === "Rejected"
+      ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}</td>`;
+    if (k === "stage") return `<td class="nowrap" ${stage === "Rejected" ? 'onclick="event.stopPropagation()"' : ""}>${stage === "Rejected"
+      ? `<button ${campBusy ? "disabled" : ""} onclick="campDo('restore','${key}')">Restore</button>`
+      : `<span class="pill st-${stage}">${stage}</span>`}</td>`;
+    if (k === "flags") return `<td>${x.tracker_match ? `<span class="pill held" title="${escapeHtml(x.tracker_match)}">In Steam tracker</span> ` : ""}${
+      (x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>`;
+    const value = String(campVal(x, k));
+    if (pills.has(k)) return `<td>${value ? `<span class="pill ${/^confirmed/i.test(value) ? "ok" : "unsure"}">${escapeHtml(value)}</span>` : ""}</td>`;
+    if (k === "registered_date") return `<td class="nowrap" title="${escapeHtml(x.registered || "")}">${escapeHtml(value)}</td>`;
+    return /^https?:\/\/\S+$/i.test(value)
+      ? `<td><a href="${escapeHtml(value)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(value.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""))}</a></td>`
+      : `<td class="${value.length <= 24 ? "nowrap" : ""}">${escapeHtml(value)}</td>`;
+  };
   body.innerHTML = campShown.map((x) => `
     <tr class="${campKey(x) === campOpen ? "on" : ""}" onclick="openCamp('${escapeHtml(campKey(x))}')">
       <td class="pick" onclick="event.stopPropagation()">${campStage(x) === "New"
         ? `<input type="checkbox" aria-label="Select ${escapeHtml(x.studio)}" ${campPicked.has(campKey(x)) ? "checked" : ""} onchange="campPick('${escapeHtml(campKey(x))}', this.checked)">` : ""}</td>
-      <td class="num">${x.id}</td>
-      <td class="studio">${escapeHtml(x.studio)}${/^https?:\/\//i.test(x.website || "")
-        ? ` <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener" title="Website" onclick="event.stopPropagation()">🔗</a>` : ""}</td>
-      <td class="make">${escapeHtml(x.what_they_make || "")}${campStage(x) === "Rejected"
-        ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}</td>
-      <td>${escapeHtml(x.state || "")}</td>
-      <td class="nowrap" title="${escapeHtml(x.registered || "")}">${escapeHtml(x.registered_date || x.registered || "")}</td>
-      <td class="nowrap" ${campStage(x) === "Rejected" ? 'onclick="event.stopPropagation()"' : ""}>${campStage(x) === "Rejected"
-        ? `<button ${campBusy ? "disabled" : ""} onclick="campDo('restore','${escapeHtml(campKey(x))}')">Restore</button>`
-        : `<span class="pill st-${campStage(x)}">${campStage(x)}</span>`}</td>
-      <td><span class="pill ${/^confirmed/i.test(x.status || "") ? "ok" : "check"}">${escapeHtml(x.status || "")}</span></td>
-      <td>${x.tracker_match ? `<span class="pill held" title="${escapeHtml(x.tracker_match)}">In Steam tracker</span> ` : ""}${(x.flags || "").split("; ").filter(Boolean).map((f) => `<span class="pill flag">${escapeHtml(f)}</span>`).join("")}</td>
-    </tr>`).join("") || `<tr><td colspan="9" class="empty">${campShowRejected ? "No rejected studios." : "No studios match."}</td></tr>`;
+      ${cols.map(([k]) => cell(x, k)).join("")}
+    </tr>`).join("") || `<tr><td colspan="${cols.length + 1}" class="empty">${campShowRejected ? `No rejected ${escapeHtml(noun)}.`
+      : leads.length ? `No ${escapeHtml(noun)} match.` : `No ${escapeHtml(noun)} yet. Use "Import leads" to add some.`}</td></tr>`;
+}
+
+// ---- Sequence: the campaign's mail templates ----
+let campTpl = null;   // { strategy, data, error, loading, editing, draft, saving }
+const TPL_STARTER = `#Campaign Mail - 1   (say when this mail fits a lead)
+
+Subject: <subject line>
+
+Hey <first name, or the lead's name>,
+
+<what you noticed about them, 1 or 2 sentences>
+
+<what you are offering and the one thing you ask for>
+
+Best
+<your name>
+`;
+async function campTplLoad(strategy) {
+  campTpl = { strategy, data: null, error: "", loading: true, editing: false, draft: "", saving: false };
+  try { campTpl.data = await campPost("/api/campaigns/templates", { strategy }); }
+  catch (e) { campTpl.error = e.message; }
+  if (campTpl.strategy === strategy) { campTpl.loading = false; render(); }
+}
+function campTplEdit(on) { campTpl.editing = on; campTpl.draft = campTpl.data.text || TPL_STARTER; render(); }
+async function campTplSave() {
+  if (campTpl.saving) return;
+  campTpl.saving = true; render();
+  try {
+    campTpl.data = await campPost("/api/campaigns/templates/save", { strategy: campTpl.strategy, text: campTpl.draft });
+    campTpl.editing = false;
+    toast("Templates saved.", "info");
+  } catch (e) { toast(`Could not save the templates: ${e.message}`); }
+  campTpl.saving = false; render();
+}
+function paneSequence(pane, camp) {
+  if (!campTpl || campTpl.strategy !== camp.strategy) campTplLoad(camp.strategy);
+  const t = campTpl;
+  paneOnce(pane, "seq|" + JSON.stringify([t.strategy, t.loading, t.error, t.editing, t.saving, t.data?.text?.length, t.data?.templates?.length]), () => {
+    if (t.loading) return '<div class="empty">Loading templates…</div>';
+    if (t.error) return `<div class="empty">Could not load the templates: ${escapeHtml(t.error)}</div>`;
+    const intro = `<div class="meta">Step 1 of 1: each lead gets one mail, written from the template research picks for it. Follow-up steps are not built yet.
+      Text inside &lt;angle brackets&gt; is a slot the draft fills in; everything else is sent as written.</div>`;
+    if (t.editing) return `${intro}
+      <div class="cform"><label>Templates <span class="meta">Each one starts with a line like "#Campaign Mail - 1   (when it fits)". The line after "Subject:" is the subject.</span>
+        <textarea id="campTplText" rows="26" spellcheck="false" oninput="campTpl.draft=this.value">${escapeHtml(t.draft)}</textarea></label>
+      <div class="acts"><button onclick="campTplEdit(false)" ${t.saving ? "disabled" : ""}>Cancel</button>
+        <button class="go" onclick="campTplSave()" ${t.saving ? "disabled" : ""}>${t.saving ? "Saving…" : "Save templates"}</button></div></div>`;
+    const cards = t.data.templates.map((m) => `<div class="ccard"><h3>Mail ${m.number} <span class="meta">${escapeHtml(m.when || "")}</span></h3>
+      <div class="text">${escapeHtml(m.text)}</div></div>`).join("");
+    return `${intro}<div class="cbar"><button onclick="campTplEdit(true)">✏️ ${t.data.templates.length ? "Edit templates" : "Write the first template"}</button>
+      <span class="meta">${t.data.templates.length} template${t.data.templates.length === 1 ? "" : "s"}</span></div>
+      ${cards || '<div class="empty">This campaign has no mail template yet. Leads cannot be drafted until it has one.</div>'}`;
+  });
+}
+
+// ---- Settings ----
+let campForm = null;   // an editable copy of the campaign, { strategy, version, ... }
+function campFormStart(camp) {
+  campForm = { strategy: camp.strategy, version: 0, saving: false, name: camp.name, description: camp.description || "", status: camp.status,
+    brief: camp.brief || "", labels: { ...camp.config.labels }, fallback: camp.config.fallback_template ?? "",
+    fields: camp.config.fields.map((f) => ({ ...f })), newField: "" };
+}
+function campFieldAdd() {
+  const label = campForm.newField.trim();
+  if (!label) return;
+  let key = label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
+  if (!key) return;
+  if (campForm.fields.some((f) => f.key === key)) { toast(`There is already a field "${label}".`); return; }
+  campForm.fields.push({ key, label, show: true });
+  campForm.newField = ""; campForm.version++; render();
+}
+function campFieldDrop(i) { campForm.fields.splice(i, 1); campForm.version++; render(); }
+function campFieldMove(i, d) {
+  const j = i + d;
+  if (j < 0 || j >= campForm.fields.length) return;
+  [campForm.fields[i], campForm.fields[j]] = [campForm.fields[j], campForm.fields[i]];
+  campForm.version++; render();
+}
+async function campFormSave() {
+  if (campForm.saving) return;
+  campForm.saving = true; campForm.version++; render();
+  const f = campForm;
+  try {
+    await campPost("/api/campaigns/save", { strategy: f.strategy, name: f.name, description: f.description, status: f.status, brief: f.brief,
+      config: { labels: f.labels, fields: f.fields, fallback_template: f.fallback === "" ? null : Number(f.fallback) } });
+    toast("Campaign saved.", "info");
+    await loadCampaign();
+    if (campNow()) campFormStart(campNow());
+  } catch (e) { toast(`Could not save the campaign: ${e.message}`); campForm.saving = false; campForm.version++; }
+  render();
+}
+function paneSettings(pane, camp) {
+  if (!campForm || campForm.strategy !== camp.strategy) campFormStart(camp);
+  const f = campForm, used = new Set(campLeads().flatMap((x) => Object.keys(x.custom || {})));
+  paneOnce(pane, `set|${f.strategy}|${f.version}`, () => {
+    const input = (label, path, value, extra = "") => `<label>${label}<input type="text" value="${escapeHtml(value)}" oninput="${path}=this.value" ${extra}></label>`;
+    const rows = f.fields.map((x, i) => `<tr>
+      <td><input type="text" value="${escapeHtml(x.label)}" aria-label="Field label" oninput="campForm.fields[${i}].label=this.value" maxlength="60"></td>
+      <td class="num">${escapeHtml(x.key)}</td>
+      <td><label class="tick"><input type="checkbox" ${x.show ? "checked" : ""} onchange="campForm.fields[${i}].show=this.checked"> column</label></td>
+      <td><label class="tick"><input type="checkbox" ${x.filter ? "checked" : ""} onchange="campForm.fields[${i}].filter=this.checked"> filter</label></td>
+      <td class="nowrap"><button onclick="campFieldMove(${i},-1)" aria-label="Move up" ${i ? "" : "disabled"}>↑</button>
+        <button onclick="campFieldMove(${i},1)" aria-label="Move down" ${i < f.fields.length - 1 ? "" : "disabled"}>↓</button>
+        ${camp.config.legacy || used.has(x.key) ? "" : `<button onclick="campFieldDrop(${i})" aria-label="Remove field">✕</button>`}</td></tr>`).join("");
+    return `<div class="cform">
+      <div class="grid">
+        ${input("Name", "campForm.name", f.name, 'maxlength="80"')}
+        <label>Status<select onchange="campForm.status=this.value">${["Active", "Paused", "Completed"].map((s) =>
+          `<option ${f.status === s ? "selected" : ""}>${s}</option>`).join("")}</select>
+          <span class="meta">Paused and Completed: approved mails wait and are not sent.</span></label>
+      </div>
+      <label>Description<input type="text" value="${escapeHtml(f.description)}" oninput="campForm.description=this.value" maxlength="600" placeholder="Who these leads are, in a line"></label>
+      <label>Brief for research and drafting <span class="meta">Given to the agent with every lead: who the leads are, what the mail is for, who to skip.</span>
+        <textarea rows="7" oninput="campForm.brief=this.value" maxlength="6000">${escapeHtml(f.brief)}</textarea></label>
+      <h3>Words used in the table</h3>
+      <div class="grid three">
+        ${input("A lead's name is called", "campForm.labels.name", f.labels.name, 'maxlength="40"')}
+        ${input("Its description is called", "campForm.labels.about", f.labels.about, 'maxlength="40"')}
+        ${input("Leads are called", "campForm.labels.noun", f.labels.noun, 'maxlength="40"')}
+      </div>
+      <h3>Lead fields</h3>
+      <div class="meta">What this campaign keeps per lead besides name, description, website and email. New fields also appear when an imported file has them.</div>
+      ${rows ? `<div class="cwrap"><table class="ctable cfields"><thead><tr><th>Label</th><th>Key</th><th>Table</th><th>Filter</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : '<div class="meta">No extra fields yet.</div>'}
+      ${camp.config.legacy ? "" : `<div class="cbar"><input type="text" placeholder="New field, e.g. Team size" maxlength="60" value="${escapeHtml(f.newField)}"
+        oninput="campForm.newField=this.value" onkeydown="if(event.key==='Enter')campFieldAdd()"><button onclick="campFieldAdd()">＋ Add field</button></div>`}
+      <h3>Drafting</h3>
+      <label>Template for a lead with no recent activity <span class="meta">The number of the template to use when research finds nothing from the last 30 days. Empty: such a lead waits for your decision.</span>
+        <input type="number" min="1" max="20" value="${escapeHtml(String(f.fallback))}" oninput="campForm.fallback=this.value" style="max-width:8rem"></label>
+      <div class="acts"><span class="meta">Key: ${escapeHtml(camp.strategy)}</span>
+        <button class="go" onclick="campFormSave()" ${f.saving ? "disabled" : ""}>${f.saving ? "Saving…" : "Save campaign"}</button></div>
+    </div>`;
+  });
+}
+
+// ---- Analytics ----
+function paneAnalytics(pane, camp) {
+  paneOnce(pane, `ana|${camp.strategy}|${campVersion}`, () => {
+    const leads = campLeads(), s = campStats(leads);
+    const tile = (value, label) => `<div class="tile"><b>${value}</b><span>${label}</span></div>`;
+    const group = (title, keyOf, labelOf) => {
+      const groups = new Map();
+      for (const x of leads) {
+        const stage = campStage(x);
+        if (!["Sent", "Replied", "Bounced"].includes(stage)) continue;
+        const k = keyOf(x);
+        const g = groups.get(k) || { sent: 0, replied: 0, bounced: 0 };
+        g.sent++; if (stage === "Replied") g.replied++; if (stage === "Bounced") g.bounced++;
+        groups.set(k, g);
+      }
+      const rows = [...groups].sort((a, b) => b[1].sent - a[1].sent || String(a[0]).localeCompare(String(b[0])));
+      return `<h3>${title}</h3>${rows.length ? `<div class="cwrap"><table class="ctable cstat"><thead><tr><th>${title.replace(/^By (.)/, (_, c) => c.toUpperCase())}</th><th>Sent</th><th>Replied</th><th>Reply rate</th><th>Bounced</th></tr></thead>
+        <tbody>${rows.map(([k, g]) => `<tr><td>${escapeHtml(labelOf(k))}</td><td class="num">${g.sent}</td><td class="num">${g.replied}</td>
+          <td class="num">${pct(g.replied / g.sent)}</td><td class="num">${g.bounced}</td></tr>`).join("")}</tbody></table></div>` : '<div class="meta">No mail sent yet.</div>'}`;
+    };
+    const funnel = CAMP_STAGES.filter((st) => s.n[st]).map((st) => `<tr><td><span class="pill st-${st}">${st}</span></td><td class="num">${s.n[st]}</td></tr>`).join("");
+    return `<div class="home">${tile(s.leads, "Leads")}${tile(s.out, "Mails sent")}${tile(s.replied, "Replied")}${tile(pct(s.replyRate), "Reply rate")}
+        ${tile(s.bounced, "Bounced")}${tile(pct(s.bounceRate), "Bounce rate")}${tile(s.queued, "Scheduled")}${tile(s.n.Rejected, "Rejected")}</div>
+      <div class="meta" style="margin-top:.6rem">Reply rate = leads that answered ÷ mails sent. Opens and clicks are not tracked.</div>
+      ${group("By template", (x) => x.mail_template ?? 0, (k) => (k ? `Mail ${k}` : "No template recorded"))}
+      ${group("By sending mailbox", (x) => x.sender || "", (k) => k || "Unknown")}
+      <h3>Where the leads are</h3>${funnel ? `<div class="cwrap"><table class="ctable cstat"><tbody>${funnel}</tbody></table></div>` : '<div class="meta">No leads yet.</div>'}`;
+  });
+}
+
+// ---- Import: a CSV file or pasted rows -> choose what each column is -> add as New leads ----
+let campImport = null;   // { step: "pick" | "map" | "run" | "done", header, rows, map, text, progress, result, error }
+const IMPORT_ROLES = [["ignore", "Ignore"], ["name", "Name"], ["email", "Email"], ["website", "Website"], ["about", "Description"], ["custom", "Keep as a field"]];
+function campImportOpen() { if (campOpen) closeCamp(); campImport = { step: "pick", text: "", error: "" }; render(); }
+function campImportClose() { campImport = null; render(); }
+// RFC 4180 style: quoted cells may hold the delimiter, line breaks and doubled quotes.
+function parseDelimited(source) {
+  const text = String(source).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const first = text.split("\n", 1)[0];
+  const count = (ch) => first.split(ch).length - 1;
+  const delimiter = count("\t") ? "\t" : count(";") > count(",") ? ";" : ",";
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+      else cell += ch;
+    } else if (ch === '"' && cell === "") quoted = true;
+    else if (ch === delimiter) { row.push(cell); cell = ""; }
+    else if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows.map((r) => r.map((c) => c.trim())).filter((r) => r.some(Boolean));
+}
+function campImportRead(text) {
+  const rows = parseDelimited(text);
+  if (rows.length < 2) { campImport.error = "That needs a header row and at least one lead under it."; render(); return; }
+  const header = rows[0].map((h, i) => h || `Column ${i + 1}`);
+  let named = false, described = false, sited = false;
+  const map = header.map((h) => {
+    const k = h.toLowerCase();
+    if (/e-?mail/.test(k)) return "email";
+    if (!named && /^(name|company|studio|organi[sz]ation|account|business|lead)\b/.test(k)) { named = true; return "name"; }
+    if (!sited && /(website|url|domain|homepage|^site$)/.test(k)) { sited = true; return "website"; }
+    if (!described && /(description|about|what they|summary)/.test(k)) { described = true; return "about"; }
+    return "custom";
+  });
+  Object.assign(campImport, { step: "map", header, rows: rows.slice(1), map, error: "" });
+  render();
+}
+function campImportFile(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  if (file.size > 5e6) { campImport.error = "That file is larger than 5 MB."; render(); return; }
+  file.text().then(campImportRead, (e) => { campImport.error = `Could not read the file: ${e.message}`; render(); });
+}
+function campImportRole(i, role) { campImport.map[i] = role; campImport.version = (campImport.version || 0) + 1; render(); }
+function campImportLeads() {
+  const { header, rows, map } = campImport;
+  return rows.map((r) => {
+    const lead = { name: "", emails: [], website: "", about: "", custom: {} };
+    map.forEach((role, i) => {
+      const v = (r[i] || "").trim();
+      if (!v) return;
+      if (role === "name" && !lead.name) lead.name = v;
+      else if (role === "email") lead.emails.push(...v.split(/[\s,;]+/).filter(Boolean));
+      else if (role === "website" && !lead.website) lead.website = v;
+      else if (role === "about") lead.about = lead.about ? `${lead.about} ${v}` : v;
+      else if (role === "custom") lead.custom[header[i]] = v;
+    });
+    return lead;
+  });
+}
+async function campImportRun() {
+  const strategy = campView.strategy, leads = campImportLeads(), SIZE = 200;
+  Object.assign(campImport, { step: "run", progress: 0, total: leads.length });
+  const result = { added: 0, held: 0, skipped: [], error: "" };
+  render();
+  for (let at = 0; at < leads.length; at += SIZE) {
+    try {
+      const out = await campPost("/api/campaigns/import", { strategy, leads: leads.slice(at, at + SIZE) });
+      result.added += out.added; result.held += out.held || 0;
+      result.skipped.push(...out.skipped.map((x) => ({ ...x, row: x.row + at })));
+    } catch (e) { result.error = `Stopped at row ${at + 2}: ${e.message}. Rows before it were handled; the rest were not.`; break; }
+    if (!campImport) break;
+    campImport.progress = Math.min(at + SIZE, leads.length); render();
+  }
+  await loadCampaign();
+  if (campImport) { Object.assign(campImport, { step: "done", result }); render(); }
+}
+function paneImport(pane, camp) {
+  const m = campImport;
+  paneOnce(pane, "imp|" + JSON.stringify([camp.strategy, m.step, m.error, m.version, m.progress, m.rows?.length]), () => {
+    const head = `<div class="cbar"><b>Import leads into ${escapeHtml(camp.name)}</b><span class="meta"></span>
+      <button onclick="campImportClose()" ${m.step === "run" ? "disabled" : ""}>${m.step === "done" ? "← Back to the leads" : "Cancel"}</button></div>`;
+    const error = m.error ? `<div class="note warn">${escapeHtml(m.error)}</div>` : "";
+    if (m.step === "pick") return `${head}${error}<div class="cform">
+      <label>CSV file <span class="meta">One lead per row, with a header row. It needs a name column and an email column; every other column can be kept as a field.</span>
+        <input type="file" accept=".csv,.tsv,.txt,text/csv" onchange="campImportFile(this)"></label>
+      <label>Or paste rows here (from a spreadsheet, or CSV text)
+        <textarea rows="10" spellcheck="false" placeholder="Name,Email,Website,Team size&#10;Acme Games,hi@acme.example,acme.example,4" oninput="campImport.text=this.value">${escapeHtml(m.text || "")}</textarea></label>
+      <div class="acts"><button class="go" onclick="campImportRead(campImport.text)">Read pasted rows</button></div></div>`;
+    if (m.step === "map") {
+      const names = m.map.filter((r) => r === "name").length, emails = m.map.filter((r) => r === "email").length;
+      const problem = names !== 1 ? "Choose exactly one Name column." : !emails ? "Choose at least one Email column." : "";
+      const rows = m.header.map((h, i) => `<tr><td class="studio">${escapeHtml(h)}</td>
+        <td>${escapeHtml((m.rows.find((r) => r[i])?.[i] || "").slice(0, 80))}</td>
+        <td><select aria-label="What ${escapeHtml(h)} is" onchange="campImportRole(${i}, this.value)">${IMPORT_ROLES.map(([v, l]) =>
+          `<option value="${v}" ${m.map[i] === v ? "selected" : ""}>${l}</option>`).join("")}</select></td></tr>`).join("");
+      return `${head}<div class="meta">${m.rows.length} row${m.rows.length === 1 ? "" : "s"} read. Say what each column is.
+        A row is skipped when its address already belongs to a lead of any campaign or has bounced before. Imported leads start as New: nothing is mailed until you accept, review and approve.</div>
+        <div class="cwrap"><table class="ctable cfields"><thead><tr><th>Column</th><th>First value</th><th>Use as</th></tr></thead><tbody>${rows}</tbody></table></div>
+        ${problem ? `<div class="note warn">${problem}</div>` : ""}
+        <div class="cform"><div class="acts"><button onclick="campImportOpen()">← Choose another file</button>
+          <button class="go" ${problem ? "disabled" : ""} onclick="campImportRun()">Import ${m.rows.length} row${m.rows.length === 1 ? "" : "s"}</button></div></div>`;
+    }
+    if (m.step === "run") return `${head}<div class="empty">Importing… ${m.progress} of ${m.total} rows</div>`;
+    const r = m.result;
+    const skipped = r.skipped.map((x) => `<tr><td class="num">${x.row + 2}</td><td>${escapeHtml(x.name || "")}</td><td>${escapeHtml(x.reason)}</td></tr>`).join("");
+    return `${head}${r.error ? `<div class="note warn">${escapeHtml(r.error)}</div>` : ""}
+      <div class="home">${`<div class="tile"><b>${r.added}</b><span>Added as New</span></div><div class="tile"><b>${r.skipped.length}</b><span>Skipped</span></div>`}
+        ${r.held ? `<div class="tile"><b>${r.held}</b><span>Held: already in the Steam tracker</span></div>` : ""}</div>
+      ${skipped ? `<h3>Skipped rows</h3><div class="cwrap"><table class="ctable cfields"><thead><tr><th>File row</th><th>Name</th><th>Why</th></tr></thead><tbody>${skipped}</tbody></table></div>` : ""}`;
+  });
 }
 function setCampSort(key) {
   if (campSort.key === key) campSort.dir = -campSort.dir; else { campSort.key = key; campSort.dir = 1; }
@@ -1120,7 +1560,15 @@ async function openCamp(key) {
   if (/^https?:\/\//i.test(lead.details_url || "")) { link.href = lead.details_url; link.hidden = false; } else link.hidden = true;
   const body = $("#cpanelBody");
   $("#cpanel").hidden = false;
-  if (!lead.details_key) { body.innerHTML = '<div class="empty">No details file for this studio.</div>'; return; }
+  if (!lead.details_key) {   // no write-up: show what the lead came with
+    const camp = CAMPS.find((c) => c.strategy === lead.strategy);
+    const rows = [["Email", lead.best_email], ["Website", lead.website], ...(camp?.config.fields || []).map((f) => [f.label, campVal(lead, f.key)]),
+      ...Object.entries(lead.custom || {}).filter(([k]) => !(camp?.config.fields || []).some((f) => f.key === k))].filter(([, v]) => v !== "" && v != null);
+    body.innerHTML = `${lead.what_they_make ? `<p>${escapeHtml(lead.what_they_make)}</p>` : ""}<table><tbody>${rows.map(([k, v]) =>
+      `<tr><th>${escapeHtml(k)}</th><td>${mdInline(String(v))}</td></tr>`).join("")}</tbody></table>
+      <p class="meta">No write-up yet. Research adds one when the lead is accepted.</p>`;
+    return;
+  }
   const doc = `${lead.details_key}|${lead.researched_at || ""}`;   // research adds to the file
   if (!campDocs.has(doc)) {
     body.innerHTML = '<div class="empty">Loading…</div>';

@@ -7,6 +7,7 @@
 //   GET  /api/replies -> studio replies for the Replies view (newest first, with both mails,
 //                        each conversation's review record and review_state)
 //   GET  /api/campaign -> research campaign leads for the Campaign view (see campaign.js)
+//   POST /api/campaigns/save, /import, /templates, /templates/save -> campaigns.js
 //   POST /api/campaign/act -> {action, leads:[{strategy,id}]} accept / approve / unschedule / redraft /
 //                        reject / restore, or {action:'save_draft', strategy, id, subject, body}
 //   POST /api/act     -> {action, ...} — triage_pass / pass / flag / accept / accept_many /
@@ -36,7 +37,8 @@ import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
 import { readWithSchema } from './schema.js';
-import { campaignList, campaignAct } from './campaign.js';
+import { campaignList, campaignAct, withCampaignSchema } from './campaign.js';
+import { saveCampaign, importLeads, campaignTemplates, saveTemplates } from './campaigns.js';
 import { campaignQueue, campaignContext, saveResearch } from './campaign-work.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, replyCheckStatus, startReplyCheck, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
 
@@ -511,6 +513,10 @@ export default {
         if (req.method === "POST" && path === "/api/campaign/queue") response = json(await campaignQueue(env, await req.json(), sql));
         if (req.method === "POST" && path === "/api/campaign/context") response = json(await campaignContext(env, await req.json(), sql));
         if (req.method === "POST" && path === "/api/campaign/research/save") response = json(await saveResearch(env, await req.json(), sql));
+        if (req.method === "POST" && path === "/api/campaigns/save") response = json(await withCampaignSchema(env, sql, async () => saveCampaign(env, await req.clone().json(), sql)));
+        if (req.method === "POST" && path === "/api/campaigns/import") response = json(await withCampaignSchema(env, sql, async () => importLeads(env, await req.clone().json(), sql)));
+        if (req.method === "POST" && path === "/api/campaigns/templates") response = json(await campaignTemplates(env, await req.json(), sql));
+        if (req.method === "POST" && path === "/api/campaigns/templates/save") response = json(await saveTemplates(env, await req.json(), sql));
         if (path === "/api/campaign/act" && req.method === "POST")
           response = json(await campaignAct(env, await req.json(), sql, { dispatch: workflow => dispatchWorkflow(env, workflow) }));
         if (path === "/api/replies/check" && req.method === "GET") response = json(await replyCheckStatus(env));

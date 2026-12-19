@@ -69,7 +69,13 @@ LEAD_COLUMNS = (
     ("researched_at", "TEXT"), ("research_verdict", "TEXT"), ("research_note", "TEXT"),
     ("template_fits", "TEXT"), ("mail_template", "INTEGER"),
     ("reject_reason", "TEXT"),          # why the owner rejected the studio
+    ("custom", "TEXT"),                 # JSON object: the campaign's own per-lead fields
 )
+# The campaign a lead belongs to, keyed by research_campaign.strategy (webapp/campaigns.js keeps
+# the same schema). A strategy with no row here is an Active campaign named by campaign_label.
+CAMPAIGNS_SCHEMA = """CREATE TABLE IF NOT EXISTS campaigns (
+  strategy TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'Active',
+  templates_key TEXT, brief TEXT, config TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)"""
 EMAIL_COLUMNS = (("verify_result", "TEXT"), ("verify_reason", "TEXT"), ("verified_at", "TEXT"))
 
 _ready = None   # the store whose schema was checked
@@ -84,6 +90,7 @@ def ensure_schema():
     with closing(pipeline._rw()) as conn:
         conn.execute(LEAD_SCHEMA)
         conn.execute(EMAIL_SCHEMA)
+        conn.execute(CAMPAIGNS_SCHEMA)
         for table, columns in (("research_campaign", LEAD_COLUMNS), ("research_campaign_email", EMAIL_COLUMNS)):
             have = {c[1] for c in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             for name, kind in columns:
@@ -98,6 +105,12 @@ def campaign_label(strategy):
     text = str(strategy)
     head = text.rstrip("0123456789")
     return f"{head.capitalize()} {text[len(head):]}".strip() if head != text else text
+
+
+def campaign_name(conn, strategy):
+    """The campaign's own name when it has one, else campaign_label."""
+    row = conn.execute("SELECT name FROM campaigns WHERE strategy=?", (strategy,)).fetchone()
+    return (row[0] or "").strip() if row and (row[0] or "").strip() else campaign_label(strategy)
 
 
 # -- verification ---------------------------------------------------------------
@@ -229,13 +242,15 @@ def verify(verifier=None, verify_one=None):
 
 # -- sending --------------------------------------------------------------------
 def scheduled_leads():
-    """Approved campaign mails, oldest approval first."""
+    """Approved campaign mails, oldest approval first. Mails of a campaign that is not Active
+    (Paused or Completed) stay Scheduled and are not returned."""
     ensure_schema()
     with closing(pipeline._ro()) as conn:
         return [dict(strategy=r[0], id=int(r[1]), studio=r[2], to=r[3], cc=r[4], subject=r[5], body=r[6])
                 for r in conn.execute(
                     "SELECT strategy, id, studio, to_email, cc_email, mail_subject, mail_body "
                     "FROM research_campaign WHERE mail_status='Scheduled' "
+                    "AND strategy NOT IN (SELECT strategy FROM campaigns WHERE status <> 'Active') "
                     "ORDER BY status_at, strategy, id").fetchall()]
 
 
@@ -319,7 +334,7 @@ def mark_sent(strategy, lead_id, *, token=None, note=None):
         conn.execute(
             "INSERT INTO direct_outreach (campaign, studio, email, mailbox, subject, message_id, sent_at, note) "
             "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING",
-            (campaign_label(strategy), studio, to.strip().lower(), sender.strip().lower(), subject, mid,
+            (campaign_name(conn, strategy), studio, to.strip().lower(), sender.strip().lower(), subject, mid,
              pipeline._utc_seconds(sent_at), f"cc {cc}" if cc else None))
         direct_id = int(conn.execute("SELECT id FROM direct_outreach WHERE message_id=?", (mid,)).fetchone()[0])
         conn.execute("UPDATE research_campaign SET direct_id=? WHERE strategy=? AND id=?",
