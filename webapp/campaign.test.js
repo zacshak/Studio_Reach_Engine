@@ -106,7 +106,7 @@ test('a missing table is created with every column, then the read is repeated', 
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE TABLE mail_replies (reply_id TEXT PRIMARY KEY, appid INTEGER NOT NULL, direction TEXT NOT NULL DEFAULT 'in')");
   const sql = async (_env, stmts) => stmts.map(([query, ...args]) => db.prepare(query).all(...args).map(row => Object.values(row)));
-  assert.deepEqual(await campaignList({}, sql), { leads: [] });
+  assert.deepEqual(await campaignList({}, sql), { campaigns: [], leads: [] });
 });
 
 test('automatic send starts a run when only campaign mails are approved', async () => {

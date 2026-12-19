@@ -388,10 +388,43 @@ follow_up_after?, reviewed_through?}` or `{reviews: [...]}` (at most 200, one pe
 again replaces the game's review. A game with no conversation is reported in `missing` and
 not stored. The table is created on demand (webapp `reviews.js`) and by the Python schema setup.
 
-### Research campaign outreach (`research_campaign`)
-Studios found by research (not Steam discovery) live in `research_campaign`, one row per
-studio, with every address found for it in `research_campaign_email`. `strategy` names the
-research batch. Each studio's write-up is a markdown file in R2 under `campaign/<strategy>/`.
+### Campaigns (`campaigns`, `research_campaign`)
+A campaign is a named set of leads with its own mail templates, brief and status. Leads of every
+campaign live in `research_campaign`, one row per lead, with every address found for it in
+`research_campaign_email`. `strategy` is the campaign's key. The campaign itself is a row in
+`campaigns` (webapp `campaigns.js`; `Mail_Sender/campaign.py` keeps the same schema):
+
+- `status`: `Active`, `Paused` or `Completed`. Only an Active campaign's approved mails are sent;
+  the others stay `Scheduled` until it is Active again.
+- `templates_key`: the R2 file with its mail templates (`campaign/<strategy>/templates.txt`).
+- `brief`: text for the agent that researches and drafts (who the leads are, what the mail is for).
+- `config` (JSON): the words the table uses (`labels`), the extra per-lead `fields` (which are
+  table columns, which are filters) and `fallback_template`.
+
+A lead has a few fixed fields (`studio` is its name, `what_they_make` its description, `website`,
+the mail fields). Anything else a campaign keeps per lead is in `custom`, a JSON object keyed by
+the campaign's field keys. Nothing in the pipeline depends on what kind of lead a campaign holds.
+
+The first campaign (`strategy18`, studios found by research) was imported before campaigns
+existed. A strategy with leads and no `campaigns` row is treated as that kind of campaign
+(`LEGACY_CONFIG`): its own columns `state`, `registered`, `platforms`, `steam_game`, `linkedin`,
+`founders`, templates file `campaign_mails.txt`, templates 1 to 3, fallback template 3 and the
+studio research procedure. Saving its settings writes its row and keeps all of that.
+
+The Campaign tab lists the campaigns (with leads, mails sent, replies, reply rate and bounces),
+and a campaign opens on four tabs: **Leads** (the table; its columns and filters come from the
+campaign's fields), **Sequence** (the mail templates, editable), **Settings** (name, status,
+brief, words, fields) and **Analytics** (per template and per sending mailbox). Steam games are
+shown as a built-in row; they stay in `scrape_tracker` and the review tabs.
+
+- **New campaign**: name it in the Campaign tab. Its key is made from the name.
+- **Import leads** (Leads tab): a CSV file or pasted rows, then say what each column is (name,
+  email, website, description, or kept as a field). Leads arrive as `New`. A row is skipped, and
+  listed with the reason, when it has no name or usable address, repeats an address of an earlier
+  row, or its address already belongs to a lead of any campaign or has bounced before. An address
+  that is in the Steam tracker is added with the "Already in tracker" flag, so it is held. An
+  imported lead has no write-up file; the first research creates one from its fields
+  (`campaign/<strategy>/<id>.md`).
 
 A lead has its own mail state in `mail_status` and never enters `scrape_tracker`:
 
@@ -409,12 +442,15 @@ A lead has its own mail state in `mail_status` and never enters `scrape_tracker`
   `campaign-work.js`). The agent researches what the studio did in the last 30 days and saves
   it: the findings are appended to the studio's write-up as a dated "Recent activity" section,
   with a verdict (`ok`, `no_recent_activity`, `do_not_send`) and the templates the studio fits.
-  The server then chooses the template: the least used one the studio fits, and none above
-  40% of drafts while another fits. A draft is refused without research from the last 7 days.
-  A studio with no recent activity gets template 3. `do_not_send` leaves the lead in
-  Accepted for the owner. The Accepted view has no draft button for campaign leads.
-- **Templates**: R2 key `campaign_mails.txt` (repo copy `Mail_Sender/campaign_mail_templates.txt`),
-  one `#Campaign Mail - N   (when it fits)` block per template. Edit and upload; no redeploy.
+  The server then chooses the template: the least used one of the campaign that the lead fits,
+  and none above 40% of drafts while another fits. A draft is refused without research from the
+  last 7 days. A lead with no recent activity gets the campaign's `fallback_template` (3 for
+  the first campaign; with none set, the lead waits in Accepted). `do_not_send` leaves the lead
+  in Accepted for the owner. The Accepted view has no draft button for campaign leads. The agent
+  gets the campaign's brief and procedure with each lead (`get_campaign_context`).
+- **Templates**: one file per campaign, one `#Campaign Mail - N   (when it fits)` block per
+  template, edited in the Sequence tab. The first campaign's file is R2 key `campaign_mails.txt`
+  (repo copy `Mail_Sender/campaign_mail_templates.txt`). No redeploy.
 - **Approve** (Mail view, Campaign side) moves `Drafted -> Scheduled`.
 - **Send**: the send run (`mailer.py`) sends the Steam mails first, then campaign mails with
   the room left in the same 24h account caps (both are counted in `mail_send_log`). A sent

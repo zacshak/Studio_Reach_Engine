@@ -1,8 +1,10 @@
-// Research campaign leads (studios found by research, not Steam discovery), shown in the
-// Campaign view. One row per studio; `strategy` names the research batch it came from.
-// Each row's full write-up is a markdown file in the media bucket (details_key), also
-// reachable at its public link (details_url).
-import { readWithSchema } from './schema.js';
+// Campaign leads, shown in the Campaign view. One row per lead; `strategy` is the key of the
+// campaign it belongs to (campaigns.js). A lead has a few fixed fields (studio = its name,
+// what_they_make = what it is, website, the mail fields) and anything else a campaign wants
+// to keep per lead goes in `custom` (a JSON object). The columns state, registered, platforms,
+// steam_game, linkedin and founders belong to the first research campaign and stay for it.
+// A lead's write-up, when it has one, is a markdown file in the media bucket (details_key).
+import { CAMPAIGNS_SCHEMA, listCampaigns } from './campaigns.js';
 
 export const CAMPAIGN_SCHEMA = `CREATE TABLE IF NOT EXISTS research_campaign (
   strategy TEXT NOT NULL, id INTEGER NOT NULL, studio TEXT NOT NULL, best_email TEXT, email_type TEXT,
@@ -18,14 +20,43 @@ export const CAMPAIGN_COLUMNS = [
   // research before drafting (campaign-work.js): when, what it concluded, and the template chosen
   ['researched_at', 'TEXT'], ['research_verdict', 'TEXT'], ['research_note', 'TEXT'], ['template_fits', 'TEXT'], ['mail_template', 'INTEGER'],
   ['reject_reason', 'TEXT'],          // why the owner rejected the studio (shown in the Rejected view)
+  ['custom', 'TEXT'],                 // JSON object: the campaign's own per-lead fields
 ];
-const SCHEMAS = [CAMPAIGN_SCHEMA.replace(/, PRIMARY KEY/, `, ${CAMPAIGN_COLUMNS.map(c => c.join(' ')).join(', ')}, PRIMARY KEY`)];
+// Every address found for a lead (Mail_Sender/campaign.py EMAIL_SCHEMA and EMAIL_COLUMNS).
+export const EMAIL_SCHEMA = `CREATE TABLE IF NOT EXISTS research_campaign_email (
+  strategy TEXT NOT NULL, id INTEGER NOT NULL, position INTEGER NOT NULL, email TEXT NOT NULL,
+  email_type TEXT, found_at TEXT, PRIMARY KEY (strategy, id, email))`;
+export const EMAIL_COLUMNS = [['verify_result', 'TEXT'], ['verify_reason', 'TEXT'], ['verified_at', 'TEXT']];
+const TABLES = [['research_campaign', CAMPAIGN_SCHEMA, CAMPAIGN_COLUMNS],
+  ['research_campaign_email', EMAIL_SCHEMA, EMAIL_COLUMNS], ['campaigns', CAMPAIGNS_SCHEMA, []]];
+
+// Runs `work`; if it fails because a campaign table or column does not exist yet, creates what
+// is missing and runs it once more. Nothing is written while the schema is already in place
+// (Turso has one writer at a time, so a read must not carry schema statements; see schema.js).
+export async function withCampaignSchema(env, run, work) {
+  try { return await work(); }
+  catch (error) {
+    if (!/no such (table|column)/i.test(String(error?.message || error))) throw error;
+    await run(env, TABLES.map(([, schema]) => [schema]));
+    const have = await run(env, TABLES.map(([table]) => [`SELECT name FROM pragma_table_info('${table}')`]));
+    const add = TABLES.flatMap(([table, , columns], i) => {
+      const names = new Set(have[i].map(row => row[0]));
+      return columns.filter(([name]) => !names.has(name)).map(([name, kind]) => [`ALTER TABLE ${table} ADD COLUMN ${name} ${kind}`]);
+    });
+    // one at a time: a column another request added in the meantime is not an error
+    for (const statement of add) {
+      try { await run(env, [statement]); }
+      catch (failure) { if (!/duplicate column/i.test(String(failure?.message || failure))) throw failure; }
+    }
+    return work();
+  }
+}
 
 export const CAMPAIGN_FIELDS = ['strategy', 'id', 'studio', 'best_email', 'email_type', 'emails_found', 'website',
   'what_they_make', 'platforms', 'state', 'registered', 'registered_date', 'steam_game', 'linkedin', 'founders',
   'status', 'flags', 'details_key', 'details_url', 'tracker_match', 'mail_status', 'to_email', 'cc_email',
   'email_issue', 'mail_subject', 'mail_body', 'sender', 'sent_at', 'direct_id', 'status_at', 'researched_at',
-  'research_verdict', 'research_note', 'mail_template', 'reject_reason'];
+  'research_verdict', 'research_note', 'mail_template', 'reject_reason', 'custom'];
 const NUMBERS = new Set(['id', 'emails_found', 'direct_id', 'mail_template']);
 
 // replied: the studio answered the sent mail (the reply scan stores it under the key -direct_id)
@@ -33,15 +64,21 @@ export const CAMPAIGN_SQL = `SELECT ${CAMPAIGN_FIELDS.map(f => 'c.' + f).join(',
   EXISTS (SELECT 1 FROM mail_replies r WHERE c.direct_id IS NOT NULL AND r.appid = -c.direct_id AND r.direction <> 'out')
   FROM research_campaign c ORDER BY c.strategy, c.id`;
 
+export function parseCustom(text) {
+  try {
+    const value = text ? JSON.parse(text) : null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+
 export async function campaignList(env, run) {
-  const [rows] = await readWithSchema(env, run, SCHEMAS, [[CAMPAIGN_SQL]]);
-  return {
-    leads: rows.map(row => ({
-      ...Object.fromEntries(CAMPAIGN_FIELDS.map((k, i) =>
-        [k, row[i] == null ? null : NUMBERS.has(k) ? Number(row[i]) : row[i]])),
-      replied: Number(row[CAMPAIGN_FIELDS.length]) === 1,
-    })),
-  };
+  const [rows] = await withCampaignSchema(env, run, () => run(env, [[CAMPAIGN_SQL]]));
+  const leads = rows.map(row => ({
+    ...Object.fromEntries(CAMPAIGN_FIELDS.map((k, i) =>
+      [k, k === 'custom' ? parseCustom(row[i]) : row[i] == null ? null : NUMBERS.has(k) ? Number(row[i]) : row[i]])),
+    replied: Number(row[CAMPAIGN_FIELDS.length]) === 1,
+  }));
+  return { campaigns: await listCampaigns(env, run, [...new Set(leads.map(lead => lead.strategy))]), leads };
 }
 
 // ---- actions: each moves leads from the states it allows, and reports the ones it could not move ----
@@ -125,4 +162,15 @@ async function saveDraft(env, body, run) {
 }
 
 // Approved campaign mails waiting to be sent (the automatic send starts a run for them too).
+// A paused campaign's mails wait, so they do not count. The first form is for a database
+// that has no campaigns table yet.
 export const CAMPAIGN_SCHEDULED_SQL = "SELECT count(*) FROM research_campaign WHERE mail_status='Scheduled'";
+export const CAMPAIGN_SENDABLE_SQL = `${CAMPAIGN_SCHEDULED_SQL}
+  AND strategy NOT IN (SELECT strategy FROM campaigns WHERE status <> 'Active')`;
+export async function campaignScheduled(env, run) {
+  try { return Number((await run(env, [[CAMPAIGN_SENDABLE_SQL]]))[0][0][0]) || 0; }
+  catch (error) {
+    if (!/no such table: campaigns/i.test(String(error?.message || error))) throw error;
+    return Number((await run(env, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0]) || 0;
+  }
+}
