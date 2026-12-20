@@ -385,6 +385,13 @@ in order, the studio's (`direction='in'`) and your own answers in the same threa
 unread), **Needs reply** (you've read it, your turn), **Replied** (you sent the last message).
 *Mark as read* marks the whole conversation read, here and in the mailbox.
 
+### Sending an approved reply (`send-replies.yml`)
+A reply the owner approved is queued in `reply_outbox` (`pipeline.queue_reply`: conversation,
+receiving mailbox, recipient, subject, text, and the Message-ID of the studio's mail it
+answers) and sent by `Mail_Sender/reply_send.py` from that mailbox, in the same thread. A row
+is sent at most once (`queued → sending → sent`, or `failed` with the reason); one studio mail
+can be answered once. The job is started by hand and queues nothing itself.
+
 ### Reply reviews (`reply_reviews`)
 A review records that a conversation was looked at and what was decided, so a later scan only
 covers what is new. One row per game: `reviewed_at`, `reviewed_through` (the time of the newest
