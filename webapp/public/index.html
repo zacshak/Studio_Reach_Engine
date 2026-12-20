@@ -212,6 +212,9 @@
   .md th, .md td { border: 1px solid #262b36; padding: .35rem .5rem; text-align: left; vertical-align: top; }
   .md th { background: #161b26; color: #9aa4b2; }
   /* Replies view: vertical list, then one reply with both mails */
+  .rsearch { display: block; width: 100%; box-sizing: border-box; margin: 0 0 .6rem; background: #161b26; color: #e6e6e6;
+    border: 1px solid #262b36; border-radius: 8px; padding: .55rem .75rem; font: inherit; }
+  .rsearch:focus { outline: none; border-color: #3b82f6; }
   .rlist { display: flex; flex-direction: column; gap: .5rem; }
   .ritem { display: block; width: 100%; text-align: left; background: #161b26; color: #c9d1dc;
     border: 1px solid #262b36; border-radius: 10px; padding: .7rem .9rem; cursor: pointer; font: inherit; }
@@ -1684,7 +1687,7 @@ function minutesAgo(value, now = Date.now()) {
 function replyCheckLine() {
   if (replyCheckRunning()) {
     const since = replyCheck?.running && replyCheck.started_at ? ` · started ${fmtShort(replyCheck.started_at)} (${minutesAgo(replyCheck.started_at)})` : " · starting";
-    return `<div class="check running" role="status"><span class="dot"></span>Reply check running${escapeHtml(since)}. It usually takes 25 to 45 minutes; the list updates when it finishes.</div>`;
+    return `<div class="check running" role="status"><span class="dot"></span>Reply check running${escapeHtml(since)}. A quick check takes a minute or two (the nightly full check longer); the list updates when it finishes.</div>`;
   }
   if (!replyCheck) return `<div class="check" role="status">${escapeHtml(replyCheckError || "Checking whether a reply check is running…")}</div>`;
   if (!replyCheck.finished_at) return `<div class="check" role="status">No reply check has run yet.</div>`;
@@ -1767,7 +1770,7 @@ async function refreshReplies() {
   if (replyCheckRunning()) return;
   if (await api("trigger", { workflow: "replies" })) {
     replyCheckStartedAt = Date.now();
-    toast("Reply check started. It reads every mailbox, which takes 25 to 45 minutes; the list updates when it finishes.", "info");
+    toast("Reply check started. It reads the new mail in every mailbox, which takes a minute or two; the list updates when it finishes.", "info");
     setTimeout(loadReplyCheck, 15000);
   } else loadReplyCheck();          // refused: most likely one is already running
   renderedHTML = null; render();
@@ -1811,13 +1814,41 @@ function renderReplies(view) {
     return;
   }
   openReply = null;
-  const unread = R.filter((x) => convStatus(x) === "unread").length;
-  const toReview = R.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
-  const checking = replyCheckRunning();
-  const bar = `<div class="bulk top">${sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${checking || writeBusy ? "disabled" : ""} ${
-    checking ? 'data-unavailable title="A reply check is already running"' : ""} onclick="refreshReplies()">${
-    checking ? "⏳ Reply check running…" : "🔄 Refresh replies"}</button></div>${replyCheckLine()}`;
-  const items = sortedReplies().map((x) => {
+  // Typing in the search box repaints only the list (paintReplyRows); a full repaint here
+  // (new data, another sort) puts the cursor back where it was.
+  const box = document.activeElement, typing = box && box.id === "replySearch";
+  const caret = typing ? box.selectionStart : null;
+  paint(view, replyListHtml());
+  if (typing) {
+    const again = $("#replySearch");
+    if (again && document.activeElement !== again) { again.focus?.(); again.setSelectionRange?.(caret, caret); }
+  }
+}
+// Search: every word must appear somewhere in the conversation (game or studio, campaign,
+// people and addresses, mailbox, subjects, the messages after the pitch, review note). The
+// pitch text itself is left out: it is the same template in every conversation. Case does
+// not matter.
+let replyQuery = "";
+function replyText(c) {
+  return [c.game_name, c.appid, c.campaign, c.contact, c.outreach_email, c.mailbox, c.our_subject, c.review?.note,
+    ...c.messages.flatMap((m) => [m.from_name, m.from_addr, m.subject, m.body])].filter((v) => v != null && v !== "").join("\n").toLowerCase();
+}
+function shownReplies() {
+  const words = replyQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = sortedReplies();
+  return words.length ? list.filter((c) => { const text = replyText(c); return words.every((w) => text.includes(w)); }) : list;
+}
+function replyCountText(shown) {
+  const unread = shown.filter((x) => convStatus(x) === "unread").length;
+  const toReview = shown.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
+  const total = shown.length === R.length ? `${R.length} conversation${R.length === 1 ? "" : "s"}`
+    : `${shown.length} of ${R.length} conversations match`;
+  return `${total} · ${unread} unread · ${toReview} to review`;
+}
+function replyRowsHtml(shown) {
+  if (!R.length) return '<div class="empty">No replies yet.</div>';
+  if (!shown.length) return '<div class="empty">No conversation matches that search.</div>';
+  return `<div class="rlist">${shown.map((x) => {
     const status = convStatus(x), last = x.messages.at(-1) || {};
     const lastWho = last.direction === "out" ? "You" : (last.from_name || last.from_addr || "");
     return `
@@ -1828,10 +1859,28 @@ function renderReplies(view) {
         <span class="count">· ${x.messages.length} message${x.messages.length === 1 ? "" : "s"}</span>
         <span class="when">${escapeHtml(fmtShort(last.received_at))}</span></div>
       <div class="snip">${escapeHtml(lastWho)}: ${escapeHtml((last.body || "").replace(/\s+/g, " ").slice(0, 160))}</div>
-    </button>`; }).join("");
-  paint(view, `${bar}${repliesError ? `<p>${escapeHtml(repliesError)}</p>` : ""}
-    <p class="meta">${R.length} conversation${R.length === 1 ? "" : "s"} · ${unread} unread · ${toReview} to review</p>
-    ${R.length ? `<div class="rlist">${items}</div>` : '<div class="empty">No replies yet.</div>'}`);
+    </button>`; }).join("")}</div>`;
+}
+function replyListHtml() {
+  const checking = replyCheckRunning(), shown = shownReplies();
+  const bar = `<input type="search" id="replySearch" class="rsearch" placeholder="Search replies: studio, person, address, text…"
+    aria-label="Search replies" value="${escapeHtml(replyQuery)}" oninput="setReplyQuery(this.value)"><div class="bulk top">${
+    sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${checking || writeBusy ? "disabled" : ""} ${
+    checking ? 'data-unavailable title="A reply check is already running"' : ""} onclick="refreshReplies()">${
+    checking ? "⏳ Reply check running…" : "🔄 Refresh replies"}</button></div>${replyCheckLine()}`;
+  return `${bar}${repliesError ? `<p>${escapeHtml(repliesError)}</p>` : ""}
+    <p class="meta" id="replyCount">${escapeHtml(replyCountText(shown))}</p>
+    <div id="replyRows">${replyRowsHtml(shown)}</div>`;
+}
+// The search box itself is left alone while typing: only the count and the rows change.
+function setReplyQuery(value) {
+  replyQuery = String(value ?? "");
+  if (tab !== "replies" || openReply != null || R === null) return;
+  const shown = shownReplies(), count = $("#replyCount"), rows = $("#replyRows");
+  if (!count || !rows) { renderedHTML = null; render(); return; }
+  count.textContent = replyCountText(shown);
+  rows.innerHTML = replyRowsHtml(shown);
+  renderedHTML = replyListHtml();      // what a full repaint would draw: the next refresh changes nothing
 }
 
 // A hand-sent direct outreach mail (not a Steam lead): campaign, who it went to, no Steam page.
