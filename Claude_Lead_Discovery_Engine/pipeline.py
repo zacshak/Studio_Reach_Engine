@@ -193,7 +193,7 @@ _REPLY_REVIEWS_SCHEMA = """(
 )"""
 
 # Direct outreach: mails sent by hand (outside the SRE send run) to studios that are not leads
-# in scrape_tracker, e.g. careers inboxes. The nightly reply scan follows their threads like
+# in scrape_tracker, e.g. careers inboxes. The reply check follows their threads like
 # SRE mails. Their conversation key in mail_replies / reply_reviews is -id (negative, so it can
 # never collide with a Steam appid). Same schema as webapp/direct.js DIRECT_SCHEMA.
 _DIRECT_OUTREACH_SCHEMA = """(
@@ -230,6 +230,15 @@ _MAIL_REPLIES_SCHEMA = """(
     updated_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     mark_read_pending INTEGER NOT NULL DEFAULT 0,
     direction    TEXT NOT NULL DEFAULT 'in'
+)"""
+
+# Where the reply check stopped in each mailbox (Mail_Sender/reply_watch.py), so the next check
+# reads only mail that arrived since. state is JSON: Gmail API mailboxes keep a historyId, IMAP
+# mailboxes the UIDVALIDITY and next UID of each folder.
+_MAILBOX_CURSOR_SCHEMA = """(
+    mailbox     TEXT PRIMARY KEY,
+    state       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )"""
 
 # tracker columns seeded from newly_added (the rest are filled by the scraper)
@@ -544,6 +553,7 @@ def init_tracker():
         create("mail_replies", f"CREATE TABLE IF NOT EXISTS mail_replies {_MAIL_REPLIES_SCHEMA}")
         create("reply_reviews", f"CREATE TABLE IF NOT EXISTS reply_reviews {_REPLY_REVIEWS_SCHEMA}")
         create("direct_outreach", f"CREATE TABLE IF NOT EXISTS direct_outreach {_DIRECT_OUTREACH_SCHEMA}")
+        create("mailbox_cursor", f"CREATE TABLE IF NOT EXISTS mailbox_cursor {_MAILBOX_CURSOR_SCHEMA}")
         if "mark_read_pending" not in {c[1] for c in conn.execute("PRAGMA table_info(mail_replies)")}:
             # set by the dashboard's Mark as read; cleared once the mailbox has the read flag
             conn.execute("ALTER TABLE mail_replies ADD COLUMN mark_read_pending INTEGER NOT NULL DEFAULT 0")
@@ -1234,8 +1244,8 @@ def _utc_seconds(when):
 
 def direct_threads():
     """(-id, email, our Message-ID, sent time, sending mailbox) for every direct outreach mail,
-    in the shape of replied_threads(). All are scanned (not only answered ones): a direct mail
-    has no Replied state of its own, and replies.sync_account stores only threads with replies."""
+    in the shape of replied_threads(). All are followed (not only answered ones): a direct mail
+    has no Replied state of its own; the reply check stores only threads with replies."""
     _ensure()
     with closing(_ro()) as conn:
         return [(-int(i), email, mid, _utc_seconds(sent_at), mailbox) for i, email, mid, sent_at, mailbox in conn.execute(
@@ -1290,6 +1300,33 @@ def save_reply(reply):
         conn.execute(f"INSERT INTO mail_replies ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
                      f"ON CONFLICT(reply_id) DO UPDATE SET {updates}, updated_at=CURRENT_TIMESTAMP",
                      values)
+        conn.commit()
+
+
+def stored_reply_ids():
+    """[(reply_id, conversation key)] of every stored message (the studio's and ours). The
+    reply check follows a conversation through them: a new mail that answers one belongs to it."""
+    _ensure()
+    with closing(_ro()) as conn:
+        return conn.execute("SELECT reply_id, appid FROM mail_replies ORDER BY reply_id").fetchall()
+
+
+def mailbox_cursor(mailbox):
+    """Where the last reply check stopped in this mailbox (a dict), or None."""
+    _ensure()
+    with closing(_ro()) as conn:
+        row = conn.execute("SELECT state FROM mailbox_cursor WHERE mailbox=?",
+                           (mailbox.lower(),)).fetchone()
+    state = _jload(row[0]) if row else None
+    return state if isinstance(state, dict) else None
+
+
+def set_mailbox_cursor(mailbox, state):
+    _ensure()
+    with closing(_rw()) as conn:
+        conn.execute("INSERT INTO mailbox_cursor (mailbox, state) VALUES (?,?) ON CONFLICT(mailbox) "
+                     "DO UPDATE SET state=excluded.state, updated_at=CURRENT_TIMESTAMP",
+                     (mailbox.lower(), json.dumps(state, sort_keys=True)))
         conn.commit()
 
 

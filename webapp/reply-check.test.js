@@ -135,7 +135,22 @@ test('startReplyCheck refuses while one is running and dispatches otherwise', as
   assert.equal(busy.calls.filter(c => c.startsWith('POST')).length, 0);
   const free = gh({ status: 'completed', conclusion: 'success', run_started_at: '2026-12-12T06:40:40Z', updated_at: '2026-12-12T07:12:00Z' });
   await startReplyCheck(env, free.fetcher);
-  assert.deepEqual(free.calls.filter(c => c.startsWith('POST')), ['POST /repos/o/r/actions/workflows/review-mails.yml/dispatches']);
+  // Refresh starts the quick check (new mail only), not the nightly full one
+  assert.deepEqual(free.calls.filter(c => c.startsWith('POST')), ['POST /repos/o/r/actions/workflows/reply-watch.yml/dispatches']);
+});
+
+test('replyCheckStatus looks at both reply workflows: either one running counts, else the latest is reported', async () => {
+  const two = (watch, nightly) => async (url) => Response.json({ workflow_runs: [new URL(url).pathname.includes('reply-watch.yml') ? watch : nightly].filter(Boolean) });
+  const done = (started, conclusion, url) => ({ status: 'completed', conclusion, run_started_at: started, updated_at: started, html_url: url });
+  // the nightly full check is running while the quick one finished earlier
+  assert.equal((await replyCheckStatus(env, two(done('2026-12-13T00:20:00Z', 'success', 'w'), { status: 'in_progress', run_started_at: '2026-12-13T00:30:00Z', html_url: 'n' }))).running, true);
+  await assert.rejects(startReplyCheck(env, two(done('2026-12-13T00:20:00Z', 'success', 'w'), { status: 'queued', created_at: '2026-12-13T00:30:00Z' })), (e) => e.refused);
+  // both finished: the one that started last is shown, whichever workflow it is
+  assert.deepEqual(await replyCheckStatus(env, two(done('2026-12-13T09:10:00Z', 'failure', 'w'), done('2026-12-13T00:30:00Z', 'success', 'n'))),
+    { running: false, started_at: '2026-12-13T09:10:00Z', finished_at: '2026-12-13T09:10:00Z', conclusion: 'failure', url: 'w' });
+  assert.equal((await replyCheckStatus(env, two(done('2026-12-12T23:50:00Z', 'success', 'w'), done('2026-12-13T00:30:00Z', 'failure', 'n')))).url, 'n');
+  // only one of them has ever run
+  assert.equal((await replyCheckStatus(env, two(null, done('2026-12-13T00:30:00Z', 'success', 'n')))).url, 'n');
 });
 
 test('the worker serves the status and answers a second start with 409', async () => {

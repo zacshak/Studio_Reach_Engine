@@ -26,7 +26,7 @@ def mail(sender, to, subject, date, body="Hello", message_id=None, in_reply_to=N
 
 class FakeImap:
     def __init__(self, folders=None, layout=GMAIL_FOLDERS, ignore_header_search=True,
-                 broken_select=(), fail_fetch=False):
+                 broken_select=(), fail_fetch=False, uid_base=1000, uid_after_body=False):
         self.layout = dict(layout)
         self.boxes = {name: [list(m) for m in (folders or {}).get(name, [])] for name in self.layout}
         for name, msgs in (folders or {}).items():       # folders outside the layout
@@ -42,6 +42,63 @@ class FakeImap:
         self.logged_out = False
         self.searches = []
         self.rw_selects = []
+        # UIDs differ from sequence numbers on purpose: message n has UID uid_base + n.
+        # removed[folder] counts messages deleted from the front (their UIDs are not reused).
+        self.uid_base = uid_base
+        self.uid_after_body = uid_after_body      # Exchange puts the UID after the header block
+        self.validity = {}                        # folder -> UIDVALIDITY (default 1)
+        self.removed = {}
+        self.uid_fetches = []                     # (folder, range) of every UID FETCH
+        self.fetches = []                         # (folder, numbers, what) of every FETCH
+
+    # -- test controls ---------------------------------------------------------------
+    def deliver(self, folder, raw, seen=False):
+        """A new message arrives in a folder."""
+        self.boxes[folder].append([raw, seen])
+
+    def expunge_first(self, folder, count=1):
+        """Delete the oldest messages: sequence numbers shift, UIDs do not."""
+        del self.boxes[folder][:count]
+        self.removed[folder] = self.removed.get(folder, 0) + count
+
+    def _uid(self, folder, number):
+        return self.uid_base + self.removed.get(folder, 0) + number
+
+    def status(self, name, what):
+        if name in self.broken_select or name not in self.boxes:
+            return "NO", [b"no such folder"]
+        following = self._uid(name, len(self.boxes[name])) + 1
+        return "OK", [f"{name} (UIDNEXT {following} UIDVALIDITY {self.validity.get(name, 1)})".encode()]
+
+    def uid(self, command, *args):
+        assert command.upper() == "FETCH", "the fake only knows UID FETCH"
+        span, what = args
+        if self.fail_fetch:
+            return "NO", [b"fetch failed"]
+        if "PEEK" not in what:
+            self.peeked_only = False
+        self.uid_fetches.append((self.current, span))
+        first, _, last = span.partition(":")
+        count = len(self.boxes[self.current])
+        if not count:
+            return "NO", [b"no messages"]      # strict servers refuse a FETCH on an empty folder
+        uids = {n: self._uid(self.current, n) for n in range(1, count + 1)}
+        top = max(uids.values(), default=0)
+        low = int(first)
+        high = top if last in ("*", "") and ":" in span else int(last or first)
+        if last == "*" and low > top:
+            low = top                      # RFC 3501: "N:*" always includes the newest message
+        numbers = [n for n, u in uids.items() if min(low, high) <= u <= max(low, high)]
+        out = []
+        for number in numbers:
+            _typ, items = self._fetch_one(str(number), what)
+            prefix, data = items[0]
+            if self.uid_after_body:
+                out += [(prefix, data), f" UID {uids[number]})".encode()]
+            else:
+                head, _, rest = prefix.partition(b" (")
+                out += [(head + f" (UID {uids[number]} ".encode() + rest, data), b")"]
+        return "OK", out
 
     # -- session ---------------------------------------------------------------------
     def login(self, user, password):
@@ -98,6 +155,10 @@ class FakeImap:
             self.peeked_only = False
         if isinstance(numbers, bytes):
             numbers = numbers.decode()
+        self.fetches.append((self.current, str(numbers), what))
+        return self._fetch_one(numbers, what)
+
+    def _fetch_one(self, numbers, what):
         out = []
         for number in str(numbers).split(","):
             raw, seen = self.boxes[self.current][int(number) - 1]

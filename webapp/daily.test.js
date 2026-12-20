@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dailyStart, dailyStarts, lastMark, DAILY_JOBS } from './daily.js';
+import { dailyStart, dailyStarts, lastMark, replyWatchStart, DAILY_JOBS, WATCH_EVERY_MIN } from './daily.js';
 
 const at = (text) => Date.parse(text);
 const env = { GH_REPO: 'o/r', GH_PAT: 'p' };
@@ -93,4 +93,49 @@ test('dailyStarts runs every job; one failing does not stop the other', async ()
   lines.length = 0;
   await dailyStarts(env, { now: at('2026-12-13T00:32:00Z'), fetcher }, log);
   assert.deepEqual(lines.map(l => JSON.parse(l)), [{ event: 'daily_start', workflow: 'replies', result: 'started' }]);
+});
+
+// ---- the quick reply check, every 10 minutes ----
+test('the quick reply check starts every 10 minutes, at its own minute', async () => {
+  assert.equal(WATCH_EVERY_MIN, 10);
+  const started = [];
+  for (let minute = 0; minute < 60; minute++) {
+    const gh = github({ 'reply-watch.yml': { status: 'completed', created_at: '2026-12-13T00:00:00Z' } });
+    const result = await replyWatchStart(env, { now: at('2026-12-13T09:00:00Z') + minute * 60000, fetcher: gh.fetcher });
+    if (result === 'started') { started.push(minute); assert.deepEqual(gh.dispatched(), ['reply-watch.yml']); }
+    else { assert.equal(result, 'not this minute'); assert.deepEqual(gh.calls, []); }
+  }
+  assert.deepEqual(started, [7, 17, 27, 37, 47, 57]);
+});
+
+test('the quick reply check never starts while a reply check of either kind is running', async () => {
+  const now = at('2026-12-13T09:07:00Z');
+  for (const busy of [{ 'reply-watch.yml': { status: 'in_progress' } }, { 'reply-watch.yml': { status: 'queued' } },
+    { 'reply-watch.yml': { status: 'completed' }, 'review-mails.yml': { status: 'in_progress' } }]) {
+    const gh = github(busy);
+    assert.equal(await replyWatchStart(env, { now, fetcher: gh.fetcher }), 'a run is still active');
+    assert.deepEqual(gh.dispatched(), []);
+  }
+  const first = github({});                       // never ran before: starts
+  assert.equal(await replyWatchStart(env, { now, fetcher: first.fetcher }), 'started');
+});
+
+test('the quick reply check can be switched off and a refused start is logged, not thrown', async () => {
+  const now = at('2026-12-13T09:07:00Z');
+  const off = github({});
+  assert.equal(await replyWatchStart({ ...env, REPLY_WATCH: 'off' }, { now, fetcher: off.fetcher }), 'disabled');
+  assert.deepEqual(off.calls, []);
+  const errors = [];
+  const refusing = async () => new Response('bad credentials', { status: 401 });
+  await dailyStarts(env, { now, fetcher: refusing }, { log() {}, error: (line) => errors.push(JSON.parse(line)) });
+  assert.deepEqual(errors.map(e => e.event), ['reply_watch_failed']);
+});
+
+test('dailyStarts runs the daily jobs and the quick reply check on their own minutes', async () => {
+  const gh = github({ 'reply-watch.yml': { status: 'completed' }, 'review-mails.yml': { status: 'completed', created_at: '2026-12-13T00:32:00Z' } });
+  await dailyStarts(env, { now: at('2026-12-13T09:07:00Z'), fetcher: gh.fetcher }, { log() {}, error() {} });
+  assert.deepEqual(gh.dispatched(), ['reply-watch.yml']);
+  const daily = github({});
+  await dailyStarts(env, { now: at('2026-12-13T00:32:00Z'), fetcher: daily.fetcher }, { log() {}, error() {} });
+  assert.deepEqual(daily.dispatched(), ['review-mails.yml']);
 });

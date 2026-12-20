@@ -283,6 +283,116 @@ class ReadTest(unittest.TestCase):
                          "rfc822msgid:abc@thaswin.com")
 
 
+class HistoryTest(unittest.TestCase):
+    """Reading only what is new: mailbox history and batched header reads."""
+
+    def setUp(self):
+        self.service = MagicMock()
+        patcher = patch.object(gmail_api, "client", return_value=self.service)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.batches = []
+
+        def new_batch(callback):
+            batch = Mock(items=[], callback=callback)
+            batch.add.side_effect = lambda request, request_id: batch.items.append((request_id, request))
+            batch.execute.side_effect = lambda: self.run_batch(batch)
+            self.batches.append(batch)
+            return batch
+        self.service.new_batch_http_request.side_effect = new_batch
+        self.answers, self.batch_failures = {}, []
+        self.service.users().messages().get.side_effect = lambda **kw: kw["id"]
+
+    def run_batch(self, batch):
+        if self.batch_failures:
+            raise self.batch_failures.pop(0)
+        for request_id, _request in batch.items:
+            answer = self.answers[request_id]
+            if isinstance(answer, list):                    # first inside the batch, then alone
+                answer = answer[0]
+            if isinstance(answer, BaseException):
+                batch.callback(request_id, None, answer)
+            else:
+                batch.callback(request_id, answer, None)
+
+    @staticmethod
+    def message(subject, labels=("INBOX",)):
+        return {"labelIds": list(labels), "payload": {"headers": [{"name": "Subject", "value": subject}]}}
+
+    def test_history_reads_every_page_and_keeps_the_first_pages_position(self):
+        self.service.users().history().list.side_effect = [
+            Request({"historyId": "500", "nextPageToken": "p", "history": [
+                {"messagesAdded": [{"message": {"id": "a"}}]},
+                {"labelsRemoved": [{"message": {"id": "old"}, "labelIds": ["UNREAD"]}]},
+                {"labelsAdded": [{"message": {"id": "x"}, "labelIds": ["IMPORTANT"]}]}]}),
+            Request({"historyId": "507", "history": [
+                {"messagesAdded": [{"message": {"id": "b"}}, {"message": {"id": "a"}}]},
+                {"labelsAdded": [{"message": {"id": "a"}, "labelIds": ["UNREAD"]}]}]})]
+        added, relabelled, latest = gmail_api.history(WS, "400")
+        self.assertEqual((added, relabelled, latest), (["a", "b"], ["old"], "500"))
+        first = self.service.users().history().list.call_args_list[0].kwargs
+        self.assertEqual(first["startHistoryId"], "400")
+        self.assertEqual(first["historyTypes"], ["messageAdded", "labelAdded", "labelRemoved"])
+        self.assertEqual(self.service.users().history().list.call_args_list[1].kwargs["pageToken"], "p")
+
+    def test_history_without_changes_keeps_a_usable_position(self):
+        self.service.users().history().list.return_value = Request({"historyId": "400"})
+        self.assertEqual(gmail_api.history(WS, "400"), ([], [], "400"))
+
+    def test_history_too_old_is_its_own_error_and_other_errors_stay_errors(self):
+        self.service.users().history().list.return_value = Request(http_error(404))
+        with self.assertRaises(gmail_api.HistoryExpired):
+            gmail_api.history(WS, "1")
+        self.service.users().history().list.return_value = Request(http_error(403, "forbidden"))
+        with self.assertRaises(gmail_api.GmailAuthError):
+            gmail_api.history(WS, "1")
+
+    def test_metadata_is_read_in_batches_and_deleted_mail_is_left_out(self):
+        ids = [f"m{i}" for i in range(gmail_api.BATCH + 5)]
+        self.answers = {i: self.message(i) for i in ids}
+        self.answers["m3"] = http_error(404)
+        got = gmail_api.messages_metadata(WS, ids + ["m0"])          # a repeated id is read once
+        self.assertEqual([len(b.items) for b in self.batches], [gmail_api.BATCH, 5])
+        self.assertEqual(len(got), len(ids) - 1)
+        self.assertNotIn("m3", got)
+        self.assertEqual(got["m7"], (b"Subject: m7\r\n", ["INBOX"]))
+        self.assertEqual(self.service.users().messages().get.call_args.kwargs["format"], "metadata")
+
+    def test_a_call_that_fails_inside_a_batch_is_repeated_alone_and_never_dropped(self):
+        self.answers = {"a": self.message("a"), "b": [http_error(429)]}
+        self.service.users().messages().get.side_effect = None
+        self.service.users().messages().get.return_value = Request(self.message("b, alone"))
+        got = gmail_api.messages_metadata(WS, ["a", "b"], sleep=lambda s: None)
+        self.assertEqual(got["b"][0], b"Subject: b, alone\r\n")
+        # and when it keeps failing the error surfaces, so the caller keeps its old position
+        self.service.users().messages().get.return_value = Request(http_error(400))
+        with self.assertRaises(HttpError):
+            gmail_api.messages_metadata(WS, ["a", "b"], sleep=lambda s: None)
+
+    def test_a_dropped_connection_repeats_the_whole_batch(self):
+        self.answers = {"a": self.message("a")}
+        self.batch_failures = [ConnectionError("reset")]
+        got = gmail_api.messages_metadata(WS, ["a"], sleep=lambda s: None)
+        self.assertEqual(list(got), ["a"])
+        self.assertEqual(len(self.batches), 2)
+
+    def test_window_listing_can_include_spam(self):
+        self.service.users().messages().list.return_value = Request({"messages": []})
+        gmail_api.list_ids(WS, "after:1", spam=True)
+        self.assertTrue(self.service.users().messages().list.call_args.kwargs["includeSpamTrash"])
+        self.service.users().messages().list.return_value = Request({"messages": []})
+        gmail_api.list_ids(WS, "is:unread")
+        self.assertFalse(self.service.users().messages().list.call_args.kwargs["includeSpamTrash"])
+
+    def test_get_full_returns_labels_and_none_for_deleted_mail(self):
+        raw = base64.urlsafe_b64encode(b"Subject: x\r\n\r\nhi").decode().rstrip("=")
+        self.service.users().messages().get.side_effect = None
+        self.service.users().messages().get.return_value = Request({"raw": raw, "labelIds": ["SPAM"]})
+        self.assertEqual(gmail_api.get_full(WS, "a"), (b"Subject: x\r\n\r\nhi", ["SPAM"]))
+        self.service.users().messages().get.return_value = Request(http_error(404))
+        self.assertIsNone(gmail_api.get_full(WS, "a"))
+
+
 class MailerBackendTest(unittest.TestCase):
     """The existing send path picks the backend per mailbox; no silent fallback."""
 
@@ -410,19 +520,6 @@ class MailerBackendTest(unittest.TestCase):
         self.assertEqual(remaining, set())
         self.assertEqual(self.state(10), "Sent")
         self.assertEqual(sent.call_args.args[1], "studio@example.com")
-
-    def test_reply_scan_reads_the_thread(self):
-        acct = mailer.Account(WS, "")
-        headers = (b"From: studio@example.com\r\nDate: Tue, 17 Nov 2026 10:00:00 +0000\r\n"
-                   b"In-Reply-To: <m@thaswin.com>\r\n")
-        with patch.object(gmail_api, "find_message_id", return_value={"id": "1", "threadId": "t"}), \
-                patch.object(gmail_api, "thread_headers", return_value=[b"From: x\r\n", headers]) as th, \
-                patch.object(mailer.pipeline, "set_mail_status") as status:
-            n = mailer._review_mailbox(acct, [(9, "studio@example.com", "<m@thaswin.com>",
-                                               "2026-11-16 10:00:00")])
-        self.assertEqual(n, 1)
-        th.assert_called_once_with(WS, "t")
-        status.assert_called_once_with(9, "Replied")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ All local/manual commands still exist through the one launcher: `python SRE.py <
                           Sending (one row at a time) → Sent
                                                           │  bounce (nightly reply check):
                                                           │  Steam email → no-email · researched → Invalid
-                              review-mails.yml (nightly cron) ──► Replied
+             reply-watch.yml (every 10 min) / review-mails.yml (nightly) ──► Replied
 ```
 
 ---
@@ -58,7 +58,7 @@ All local/manual commands still exist through the one launcher: `python SRE.py <
   | `Scheduled` | approved; **waiting**. Sent by the next send run: the Send button, or the automatic send when an account's 24h cap has room | dashboard **Approve** |
   | `Sending` | hidden claim held only while one mail is being submitted | `send.yml`, per row |
   | `Sent` | Gmail accepted the message; R2 media purged | `send.yml` |
-  | `Replied` | verified reply to the retained Message-ID | `review-mails.yml` |
+  | `Replied` | verified reply to the retained Message-ID | `reply-watch.yml`, `review-mails.yml` |
   | `Invalid` | unusable or verified-invalid researched recipient | scrapers, `send.yml` |
 
   Backward moves: a temporary SMTP failure returns `Sending` → `Scheduled`; a permanent
@@ -346,19 +346,38 @@ The metadata table is additive and does not change dashboard columns. A code rol
 can leave that table in place. Preserve unresolved `Sending` rows and their metadata
 during rollback so delivery evidence is not lost.
 
-## 4. Review replies — automatic, nightly (`review-mails.yml`)
-Cron `30 18 * * *` (00:00 IST). Read-only IMAP scan of the Gmail inbox (nothing is
-marked read). First new bounce notices are handled (see *Bounces* above), then
-verified replies to retained outgoing message IDs flip `Sent → Replied`. No mail is sent.
-Older sends without retained message IDs require manual confirmation.
+## 4. Review replies — automatic (`reply-watch.yml` every 10 minutes, `review-mails.yml` nightly)
+Read-only on every sending mailbox (nothing is marked read); no mail is sent. Verified replies
+to retained outgoing message IDs flip `Sent → Replied`, and each conversation is stored for
+the Replies view. Older sends without retained message IDs require manual confirmation.
+Both jobs run `Mail_Sender/reply_watch.py` and are started by the dashboard worker's clock
+(`webapp/daily.js`), not by a GitHub schedule. They share one concurrency group, so they never
+read a mailbox at the same time.
+
+- **Quick check** (`reply-watch.yml`, every 10 minutes, about a minute; also the dashboard's
+  *Refresh replies*). Reads only the mail that arrived since the last check. Each mailbox has a
+  stored position (table `mailbox_cursor`): Gmail API mailboxes use the mailbox history
+  (`historyId`), IMAP mailboxes (app passwords, Microsoft) the UIDs of INBOX, Spam/Junk and
+  Sent. A mailbox without a usable position (first run, history older than Gmail keeps, a
+  renumbered folder) is read like the full check, once. The position moves only after a
+  mailbox was read and stored completely, and each check reads the previous check's mail once
+  more, so a failed run or a mail registered minutes after its reply arrived loses nothing.
+  Set the worker variable `REPLY_WATCH=off` to stop it.
+- **Full check** (`review-mails.yml`, 00:30 UTC / 06:00 IST). First new bounce notices are
+  handled (see *Bounces* above), then every message of the scan window (90 days) is read
+  again, whatever the stored positions. It is the safety net: it finds a reply to a mail that
+  was registered long after the reply arrived, and refreshes read flags of IMAP mailboxes
+  (Gmail API mailboxes report a changed read flag to the quick check).
 
 A reply is matched by its **thread**, not its sender: our outgoing Message-ID (unique per
 mail) must appear in its `In-Reply-To`/`References`, it must be dated after the send, and it
 must not come from our own mailbox or a delivery system (mailer-daemon, postmaster,
 Exchange, delivery reports). Studios often answer from another address (a personal address
-at the studio, a `+tag` dropped, a helpdesk), and those count. Each mailbox's INBOX **and**
-Spam/Junk folder are read: headers of everything since the oldest open send (at most 90
-days back) are fetched in bulk, read-only. *Mark as read* also finds replies sitting in Spam.
+at the studio, a `+tag` dropped, a helpdesk), and those count. A reply without any thread
+headers counts only when it has a reply subject and comes from exactly the address we wrote
+to. Each mailbox's INBOX **and** Spam/Junk folder are read, headers only, in bulk, read-only;
+for Gmail API mailboxes that includes replies Gmail filed outside our thread.
+*Mark as read* also finds replies sitting in Spam.
 
 The **Replies view** shows one conversation per game: your pitch, then every message after it
 in order, the studio's (`direction='in'`) and your own answers in the same thread
@@ -496,7 +515,8 @@ No redeploy needed — the next draft run reads the new templates.
 | `--draft-mails` | AI-draft cold mails for `Accepted` leads → R2 manifests (`draft.yml`; `DRAFT_LIMIT` env / the `limit` input drafts only the first N) |
 | `--verify-accepted` | check email + media of `Verifying` games → `Accepted` or back to no-email (`verify.yml`) |
 | `--send-mails` | send `Scheduled` mails (`send.yml`); `--dry-run`, `--limit N` locally |
-| `--review-mails` | handle new bounces, then check `Sent` leads for replies → `Replied` (`review-mails.yml`) |
+| `--check-replies` | read new mail in every sending mailbox for replies → `Replied`, store conversations (`reply-watch.yml`, every 10 min) |
+| `--review-mails` | handle new bounces, then the same reply check over the whole scan window (`review-mails.yml`, nightly) |
 | `--repair-invalid` | quarantine existing unsent rows with missing/invalid recipients |
 | `--sync-templates` | push cold-mail templates → R2 |
 | `--sync-media` | mirror local staged media → R2 |

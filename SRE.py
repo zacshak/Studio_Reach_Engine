@@ -15,7 +15,8 @@ the single front door so you don't memorise six script paths.
     python SRE.py --draft-mails               # AI-draft cold mails for 'Accepted' leads -> R2
     python SRE.py --sync-templates            # push cold-mail templates -> R2 (drafter source)
     python SRE.py --send-mails                # send scheduled cold mails (--dry-run, --limit N)
-    python SRE.py --review-mails              # check Sent leads for replies -> mark 'Replied'
+    python SRE.py --check-replies             # read new mail for replies -> mark 'Replied' (every 10 min)
+    python SRE.py --review-mails              # nightly: bounces, then replies over the whole scan window
     python SRE.py --repair-invalid            # quarantine existing invalid unsent recipients
     python SRE.py --sync-media                # mirror staged media -> R2 (cloud review app)
     python SRE.py --cleanup-r2 [--apply]      # audit/apply DB-authoritative R2 cleanup
@@ -40,6 +41,7 @@ ROUTES = {
     "--verify-accepted": ("Mail_Sender/verify_accepted.py", []),
     "--restore":       ("Mail_Sender/restore_games.py", []),
     "--send-mails":    ("Mail_Sender/mailer.py", []),
+    "--check-replies": ("Mail_Sender/reply_watch.py", []),
     "--review-mails":  ("Mail_Sender/mailer.py", ["--review"]),
     "--repair-invalid": ("Claude_Lead_Discovery_Engine/repair_invalid.py", []),
     "--sync-media":    ("sync_media.py", []),
