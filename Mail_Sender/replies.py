@@ -1,9 +1,9 @@
 """Collect studio replies for the dashboard's Replies view (table mail_replies).
 
-Runs in the nightly reply check (mailer.review) and on demand from the dashboard's Refresh
-button (review-mails.yml). For every game marked Replied it reads the sending mailbox and
-stores each reply in the thread (sender, date, subject, text), its status and the outreach
-mail it answers:
+Called by the reply check (reply_watch.py: every 10 minutes for new mail, nightly for the
+whole scan window, and from the dashboard's Refresh button). For every conversation the check
+found a reply in, it reads the sending mailbox and stores each reply in the thread (sender,
+date, subject, text), its status and the outreach mail it answers:
   unread / read  the mailbox's own read flag on the reply (read with PEEK, never changed)
   replied        a mail to the studio's address in Sent after that reply
 Matching uses the same rule as reply detection (mailer._matches_reply): our Message-ID (or a
@@ -81,10 +81,11 @@ def _iso(when):
     return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _thread_replies(candidates, sent_ids, addr, message_id, started_at, matches):
+def _thread_replies(candidates, sent_ids, addr, message_id, started_at, matches, known_ids=()):
     """Replies in the conversation: mail from the studio that answers our outreach mail, a
-    later mail of ours to them, or one of their earlier replies (a follow-up)."""
-    known, picked = {message_id, *sent_ids}, []
+    later mail of ours to them, or one of their earlier replies (a follow-up). known_ids:
+    Message-IDs already known to belong to the conversation (stored earlier)."""
+    known, picked = {message_id, *sent_ids, *known_ids}, []
     changed = True
     while changed:
         changed = False
@@ -163,26 +164,75 @@ def _numbers(data):
     return data[0].split() if data and data[0] else []
 
 
-def header_index(imap, folders, since):
+def header_index(imap, folders, since, strict=False):
     """[(folder, number, header bytes)] for every message on or after `since` (an IMAP date)
-    in each folder that opens. One SEARCH and a few bulk FETCHes per folder, read-only."""
+    in each folder that opens. One SEARCH and a few bulk FETCHes per folder, read-only.
+    strict: a refused SEARCH or FETCH raises, so a partly read mailbox is never taken for a
+    fully read one (the reply check stores how far it read)."""
     rows = []
     for folder in folders:
         if imap.select(folder, readonly=True)[0] != "OK":
             continue
         typ, data = imap.search(None, "SINCE", since)
+        if typ != "OK" and strict:
+            raise RuntimeError(f"cannot search {folder}")
         numbers = _numbers(data) if typ == "OK" else []
         for start in range(0, len(numbers), FETCH_CHUNK):
             chunk = numbers[start:start + FETCH_CHUNK]
             typ, parts = imap.fetch(b",".join(chunk).decode("ascii"),
                                     f"(BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")
             if typ != "OK":
+                if strict:
+                    raise RuntimeError(f"cannot read message headers in {folder}")
                 continue
             for item in parts or []:
                 if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
                     number = (item[0] or b"").split(b" ", 1)[0]
                     if number.isdigit():
                         rows.append((folder, number, item[1]))
+    return rows
+
+
+def folder_state(imap, folder):
+    """(UIDVALIDITY, UIDNEXT) of a folder, or None when the server does not report them.
+    A message that arrives later gets a UID of at least UIDNEXT; a changed UIDVALIDITY means
+    the server renumbered the folder and stored UIDs mean nothing any more."""
+    try:
+        typ, data = imap.status(folder, "(UIDNEXT UIDVALIDITY)")
+    except Exception:
+        return None
+    text = b" ".join(d for d in data or [] if isinstance(d, bytes)) if typ == "OK" else b""
+    validity = re.search(rb"UIDVALIDITY (\d+)", text)
+    following = re.search(rb"UIDNEXT (\d+)", text)
+    if not (validity and following):
+        return None
+    return int(validity.group(1)), int(following.group(1))
+
+
+def headers_from_uid(imap, folder, first_uid):
+    """[(folder, number, header bytes)] for every message in `folder` whose UID is at least
+    `first_uid`: the mail that arrived since a check that stopped there. Read-only (PEEK).
+    Raises when the folder cannot be read, so the caller keeps its old position."""
+    typ, data = imap.select(folder, readonly=True)
+    if typ != "OK":
+        raise RuntimeError(f"cannot open {folder}")
+    if _numbers(data) == [b"0"]:      # empty (new mail was deleted again): some servers refuse
+        return []                     # a FETCH on an empty folder
+    typ, parts = imap.uid("FETCH", f"{int(first_uid)}:*",
+                          f"(UID BODY.PEEK[HEADER.FIELDS ({HEADER_FIELDS})])")
+    if typ != "OK":
+        raise RuntimeError(f"cannot read new message headers in {folder}")
+    rows, parts = [], list(parts or [])
+    for i, item in enumerate(parts):
+        if not (isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes)):
+            continue
+        # The UID is in the item's prefix, or (Exchange) in the piece after the header block.
+        tail = parts[i + 1] if i + 1 < len(parts) and isinstance(parts[i + 1], bytes) else b""
+        uid = re.search(rb"\bUID (\d+)", (item[0] or b"") + b" " + tail)
+        number = (item[0] or b"").split(b" ", 1)[0]
+        # "N:*" always returns the newest message, even when its UID is below N.
+        if number.isdigit() and (uid is None or int(uid.group(1)) >= int(first_uid)):
+            rows.append((folder, number, item[1]))
     return rows
 
 
@@ -222,12 +272,13 @@ def _refs(msg):
         str(value) for name in ("In-Reply-To", "References") for value in msg.get_all(name, []))))
 
 
-def conversation(inbound, sent, addr, message_id, started_at, matches):
+def conversation(inbound, sent, addr, message_id, started_at, matches, known_ids=()):
     """Follow one outreach thread through pre-read headers.
     inbound/sent: [(folder, number, header bytes)]. Returns (replies, ours, later): the inbound
     entries that answer the thread (directly or as a follow-up, from any studio address), our
-    original message's entry, and our later messages in the thread (for the 'replied' status)."""
-    known = {message_id}
+    original message's entry, and our later messages in the thread (for the 'replied' status).
+    known_ids: Message-IDs already known to belong to the conversation (stored earlier)."""
+    known = {message_id, *known_ids}
     picked, later, ours = [], [], None
     sent_parsed = [(entry, _header(entry[2])) for entry in sent]
     for entry, msg in sent_parsed:
@@ -257,17 +308,21 @@ def conversation(inbound, sent, addr, message_id, started_at, matches):
     return picked, ours, later
 
 
-def _imap_threads(imap, sent_folder, threads, matches, since):
-    """Replies of every thread in one mailbox, reading headers once per folder."""
+def _imap_threads(imap, sent_folder, threads, matches, since, inbound=None, sent=None, known=None):
+    """Replies of every thread in one mailbox, reading headers once per folder. inbound/sent:
+    header entries the caller already read for at least this window (read here when None)."""
     started = [t[3] for t in threads if t[3]]
     if not started:
         return {}
     window = earliest(started, since)
-    inbound = header_index(imap, reply_folders(imap), window)
-    sent = header_index(imap, [sent_folder], window)
+    if inbound is None:
+        inbound = header_index(imap, reply_folders(imap), window)
+    if sent is None:
+        sent = header_index(imap, [sent_folder], window)
     found = {}
     for appid, addr, message_id, started_at in threads:
-        replies, ours, later = conversation(inbound, sent, addr, message_id, started_at, matches)
+        replies, ours, later = conversation(inbound, sent, addr, message_id, started_at, matches,
+                                            (known or {}).get(appid, ()))
         if not replies:
             continue
         full = []
@@ -319,18 +374,25 @@ def _rows_for(appid, mailbox, replies, ours_msg, later_sends, later_raws=()):
     return rows
 
 
-def sync_account(account, threads, *, matches, since, recipient, connect, log=print):
-    """Store replies for one mailbox. threads: [(appid, emails, message_id, started_at)]."""
+def sync_account(account, threads, *, matches, since, recipient, connect, log=print,
+                 extra=None, known=None, imap=None, inbound=None, sent=None):
+    """Store replies for one mailbox. threads: [(appid, emails, message_id, started_at)].
+    extra (Gmail API): {appid: [gmail ids]} of replies Gmail filed outside our thread.
+    known: {appid: Message-IDs} already known to belong to the conversation.
+    imap: an open, signed-in connection to use (it is left open); inbound/sent: header
+    entries already read on it, see _imap_threads."""
     saved = 0
     if account.gmail:
         import gmail_api
         for appid, raw_email, message_id, started_at in threads:
             addr = recipient(raw_email)
+            outside = list((extra or {}).get(appid) or [])
             ours = gmail_api.find_message_id(account.email, message_id) if addr else None
-            if not ours:
+            if not ours and not (addr and outside):
                 continue
-            candidates, later, sent_ids, ours_msg, later_raws = [], [], set(), None, []
-            for m in gmail_api.thread_messages(account.email, ours["threadId"]):
+            candidates, later, sent_ids, ours_msg, later_raws, seen = [], [], set(), None, [], set()
+            for m in gmail_api.thread_messages(account.email, ours["threadId"]) if ours else []:
+                seen.add(m["id"])
                 raw = gmail_api.get_raw(account.email, m["id"])
                 parsed = email.message_from_bytes(raw, policy=policy.default)
                 if m["id"] == ours["id"]:
@@ -342,28 +404,37 @@ def sync_account(account, threads, *, matches, since, recipient, connect, log=pr
                         later.append(_when(parsed))
                 else:
                     candidates.append((raw, "UNREAD" not in m["labelIds"]))
-            replies = _thread_replies(candidates, sent_ids - {""}, addr, message_id, started_at, matches)
+            for gmail_id in outside:
+                full = None if gmail_id in seen else gmail_api.get_full(account.email, gmail_id)
+                if full and not {"SENT", "DRAFT"} & set(full[1]):
+                    candidates.append((full[0], "UNREAD" not in full[1]))
+            replies = _thread_replies(candidates, sent_ids - {""}, addr, message_id, started_at, matches,
+                                      (known or {}).get(appid, ()))
             for row in _rows_for(appid, account.email, replies, ours_msg, later, later_raws):
                 pipeline.save_reply(row)
                 saved += 1
         return saved
-    imap = connect(account.imap)
+    own_connection = imap is None
+    if own_connection:
+        imap = connect(account.imap)
     try:
-        account.imap_login(imap)
+        if own_connection:
+            account.imap_login(imap)
         sent_folder = _sent_folder(imap)
         wanted = [(appid, recipient(raw_email), message_id, started_at)
                   for appid, raw_email, message_id, started_at in threads]
         wanted = [t for t in wanted if t[1]]
         for appid, (replies, ours_msg, later, later_raws) in _imap_threads(
-                imap, sent_folder, wanted, matches, since).items():
+                imap, sent_folder, wanted, matches, since, inbound, sent, known).items():
             for row in _rows_for(appid, account.email, replies, ours_msg, later, later_raws):
                 pipeline.save_reply(row)
                 saved += 1
     finally:
-        try:
-            imap.logout()
-        except Exception:
-            pass
+        if own_connection:
+            try:
+                imap.logout()
+            except Exception:
+                pass
     return saved
 
 

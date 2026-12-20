@@ -1,4 +1,4 @@
-// Daily jobs, started by the worker's clock.
+// Jobs started by the worker's clock: the daily ones, and the quick reply check every 10 minutes.
 //
 // The reply check and the nightly discovery used to start from GitHub's own schedule, which
 // ran them 5 to 15 hours late or skipped them. The worker's cron is on time, so it starts
@@ -8,7 +8,7 @@
 //   - A refused dispatch is tried again on the next tick, for up to `window` hours after the
 //     mark. Past that the day is skipped, so a long outage never starts a night job at noon.
 //   - Set the job's `flag` variable to 'off' to stop the worker starting it.
-import { dispatchWorkflow, WORKFLOWS } from './agent-actions.js';
+import { dispatchWorkflow, latestRun, WORKFLOWS } from './agent-actions.js';
 
 // Times are UTC. IST is UTC+5:30.
 export const DAILY_JOBS = [
@@ -25,14 +25,6 @@ export function lastMark(job, now) {
   return mark <= now ? mark : mark - 86400000;
 }
 
-async function latestRun(env, file, fetcher) {
-  const r = await fetcher(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/${file}/runs?per_page=1`, {
-    headers: { Authorization: `Bearer ${env.GH_PAT}`, Accept: 'application/vnd.github+json', 'User-Agent': 'sre-review-worker' },
-    signal: AbortSignal.timeout(20000) });
-  if (!r.ok) throw new Error(`github ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  return (await r.json()).workflow_runs?.[0] || null;
-}
-
 // One job. Returns what it decided, for logs and tests.
 export async function dailyStart(env, job, { now = Date.now(), fetcher = fetch } = {}) {
   if (env[job.flag] === 'off') return 'disabled';
@@ -46,6 +38,23 @@ export async function dailyStart(env, job, { now = Date.now(), fetcher = fetch }
   return 'started';
 }
 
+// The quick reply check (reply-watch.yml): every WATCH_EVERY_MIN minutes, unless a reply check
+// is still running. It reads only the mail that arrived since the last check, so a run is
+// short. Set REPLY_WATCH to 'off' to stop the worker starting it; the nightly check stays.
+export const WATCH_EVERY_MIN = 10;
+const WATCH_MINUTE = 7;                    // offset from auto-send (0), the daily jobs (2), mark-read (5)
+
+export async function replyWatchStart(env, { now = Date.now(), fetcher = fetch } = {}) {
+  if (env.REPLY_WATCH === 'off') return 'disabled';
+  if (new Date(now).getUTCMinutes() % WATCH_EVERY_MIN !== WATCH_MINUTE) return 'not this minute';
+  for (const workflow of ['reply_watch', 'replies']) {
+    const last = await latestRun(env, WORKFLOWS[workflow], fetcher);
+    if (last && last.status !== 'completed') return 'a run is still active';
+  }
+  await dispatchWorkflow(env, 'reply_watch', fetcher);
+  return 'started';
+}
+
 // Every job; one failing does not stop the others. Logs only what is worth reading.
 export async function dailyStarts(env, options = {}, log = console) {
   const quiet = new Set(['not this minute', 'already ran today', 'outside the start window', 'disabled']);
@@ -56,5 +65,11 @@ export async function dailyStarts(env, options = {}, log = console) {
     } catch (error) {
       log.error(JSON.stringify({ event: 'daily_start_failed', workflow: job.workflow, message: String(error?.message || error) }));
     }
+  }
+  try {
+    const result = await replyWatchStart(env, options);
+    if (!quiet.has(result) && result !== 'started') log.log(JSON.stringify({ event: 'reply_watch', result }));
+  } catch (error) {
+    log.error(JSON.stringify({ event: 'reply_watch_failed', message: String(error?.message || error) }));
   }
 }

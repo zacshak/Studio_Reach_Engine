@@ -1,5 +1,5 @@
 // Direct outreach: mails sent by hand (outside the SRE send run) to studios that are not leads in
-// scrape_tracker. The nightly reply scan (Mail_Sender/mailer.py _sync_replies) follows their
+// scrape_tracker. The reply check (Mail_Sender/reply_watch.py) follows their
 // threads; their conversation key in mail_replies / reply_reviews is -id, so it never collides
 // with a Steam appid. Same schema as Claude_Lead_Discovery_Engine/pipeline.py _DIRECT_OUTREACH_SCHEMA.
 export const DIRECT_SCHEMA = `CREATE TABLE IF NOT EXISTS direct_outreach (

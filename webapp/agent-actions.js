@@ -7,7 +7,7 @@ const BATCH = 100;
 export const WORKFLOWS = {
   send: 'send.yml', draft: 'draft.yml', discover: 'discover.yml', verify: 'verify.yml',
   hermes: 'hermes.yml', kimchi: 'kimchi.yml', epic: 'epic-discovery.yml', restore: 'restore.yml',
-  replies: 'review-mails.yml', mark_read: 'mark-read.yml',
+  replies: 'review-mails.yml', mark_read: 'mark-read.yml', reply_watch: 'reply-watch.yml',
 };
 
 export function batchIds(body, max = BATCH) {
@@ -215,26 +215,35 @@ export async function workflowRuns(env, body) {
     updated_at: run.updated_at, url: run.html_url })) };
 }
 
-// The latest "Review replies" run, for the Replies view: is a check running, and how did the
-// last one end. A queued or waiting run counts as running.
-export async function replyCheckStatus(env, fetcher = fetch) {
-  if (!env.GH_REPO || !env.GH_PAT) throw new Error('GitHub access is not configured');
-  const r = await fetcher(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/${WORKFLOWS.replies}/runs?per_page=1`, {
+// The latest reply check, for the Replies view: is one running, and how did the last one end.
+// Two workflows check replies: the quick one every 10 minutes (reply-watch.yml) and the nightly
+// full one (review-mails.yml). Either one running counts as running (they share one queue, and
+// a queued or waiting run counts too); otherwise the one that started last is reported.
+export async function latestRun(env, file, fetcher = fetch) {
+  const r = await fetcher(`https://api.github.com/repos/${env.GH_REPO}/actions/workflows/${file}/runs?per_page=1`, {
     headers: { Authorization: `Bearer ${env.GH_PAT}`, Accept: 'application/vnd.github+json', 'User-Agent': 'sre-review-worker' },
     signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`github ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  const run = (await r.json()).workflow_runs?.[0];
-  if (!run) return { running: false, started_at: null, finished_at: null, conclusion: null, url: null };
+  return (await r.json()).workflow_runs?.[0] || null;
+}
+
+export async function replyCheckStatus(env, fetcher = fetch) {
+  if (!env.GH_REPO || !env.GH_PAT) throw new Error('GitHub access is not configured');
+  const runs = (await Promise.all([WORKFLOWS.reply_watch, WORKFLOWS.replies].map(file => latestRun(env, file, fetcher))))
+    .filter(Boolean);
+  if (!runs.length) return { running: false, started_at: null, finished_at: null, conclusion: null, url: null };
+  const started = (run) => Date.parse(run.run_started_at || run.created_at) || 0;
+  const run = runs.find(r => r.status !== 'completed') || runs.sort((a, b) => started(b) - started(a))[0];
   const running = run.status !== 'completed';
   return { running, started_at: run.run_started_at || run.created_at, finished_at: running ? null : run.updated_at,
     conclusion: running ? null : run.conclusion, url: run.html_url };
 }
 
-// Starts a reply check unless one is already running (the dashboard's Refresh replies).
+// Starts a quick reply check unless a check is already running (the dashboard's Refresh replies).
 export async function startReplyCheck(env, fetcher = fetch) {
   if ((await replyCheckStatus(env, fetcher)).running)
     throw new Refused('A reply check is already running. The list updates when it finishes.');
-  await dispatchWorkflow(env, 'replies', fetcher);
+  await dispatchWorkflow(env, 'reply_watch', fetcher);
 }
 
 // Triage Keep for a batch (same as the dashboard Pass): flag -> pass.

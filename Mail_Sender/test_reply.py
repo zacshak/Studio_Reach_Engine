@@ -131,6 +131,9 @@ class ReviewTest(unittest.TestCase):
                 patch.object(mailer.pipeline, "replied_threads", return_value=[]), \
                 patch.object(mailer.pipeline, "direct_threads", return_value=list(direct)), \
                 patch.object(mailer.pipeline, "stored_our_message", return_value=None), \
+                patch.object(mailer.pipeline, "stored_reply_ids", return_value=[]), \
+                patch.object(mailer.pipeline, "mailbox_cursor", return_value=None), \
+                patch.object(mailer.pipeline, "set_mailbox_cursor") as self.cursor, \
                 patch.object(mailer.pipeline, "save_reply", side_effect=self.saved.append), \
                 patch.object(mailer.pipeline, "set_mail_status") as status, \
                 patch.object(mailer, "_scan_bounces") as self.bounces, \
@@ -266,12 +269,11 @@ class ReviewTest(unittest.TestCase):
         noise = [[mail(f"w{i}@pool.test", ME, f"Hi {i} | XQMW3MZ", "Fri, 16 Oct 2026 11:00:00 +0000",
                        message_id=f"<w{i}@pool.test>"), False] for i in range(450)]
         server = FakeImap({"INBOX": noise + [self.reply("ben@tippens.co.uk")]})
-        calls = []
-        real = server.fetch
-        server.fetch = lambda n, w: (calls.append(n), real(n, w))[1]
         _, status, _ = self.run_review(server, self.evidence())
         status.assert_called_once_with(1, "Replied")
-        self.assertEqual(len(calls), 3)          # 451 messages in chunks of FETCH_CHUNK=200
+        headers = [f for f in server.fetches if f[0] == "INBOX" and "HEADER.FIELDS" in f[2]]
+        self.assertEqual(len(headers), 3)        # 451 messages in chunks of FETCH_CHUNK=200
+        self.assertEqual([r["reply_id"] for r in self.saved], ["<r@x.y>"])   # and stored at once
         self.assertTrue(server.peeked_only)
 
     def test_a_reply_after_the_window_start_but_before_this_send_is_not_counted(self):
@@ -293,11 +295,14 @@ class ReviewTest(unittest.TestCase):
         _, status, _ = self.run_review(server, self.evidence())
         status.assert_called_once_with(1, "Replied")
 
-    def test_failed_fetch_does_not_mark_replied_and_logs_out(self):
+    def test_failed_fetch_does_not_mark_replied_is_reported_and_logs_out(self):
+        """Headers that could not be read are a failed check, not an empty mailbox: the run
+        shows it and the stored position stays where it was, so nothing is skipped later."""
         server = FakeImap({"INBOX": [self.reply()]}, fail_fetch=True)
         code, status, _ = self.run_review(server, self.evidence())
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         status.assert_not_called()
+        self.cursor.assert_not_called()
         self.assertTrue(server.logged_out)
 
     def test_bad_evidence_rows_are_skipped(self):

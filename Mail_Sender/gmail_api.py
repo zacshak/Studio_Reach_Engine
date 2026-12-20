@@ -267,13 +267,15 @@ def find_sent(mailbox, to, since_epoch, *, subject=None):
 
 
 # -- read ---------------------------------------------------------------------
-def list_ids(mailbox, q, *, limit=500):
-    """[{'id', 'threadId'}] for messages matching a Gmail search (spam and trash excluded)."""
+def list_ids(mailbox, q, *, limit=500, spam=False):
+    """[{'id', 'threadId'}] for messages matching a Gmail search. Spam and trash are left out
+    unless spam=True."""
     out, token = [], None
     users = client(mailbox).users()
     while len(out) < limit:
         page = execute(mailbox, users.messages().list(
-            userId="me", q=q, pageToken=token, maxResults=min(500, limit - len(out))))
+            userId="me", q=q, pageToken=token, maxResults=min(500, limit - len(out)),
+            includeSpamTrash=bool(spam)))
         out.extend(page.get("messages") or [])
         token = page.get("nextPageToken")
         if not token:
@@ -287,6 +289,19 @@ def get_raw(mailbox, message_id):
     return base64.urlsafe_b64decode(data["raw"] + "=" * (-len(data["raw"]) % 4))
 
 
+def get_full(mailbox, message_id):
+    """(raw bytes, labelIds) of one message, or None when it no longer exists."""
+    try:
+        data = execute(mailbox, client(mailbox).users().messages().get(
+            userId="me", id=message_id, format="raw"))
+    except Exception as exc:
+        if _status(exc) == 404:
+            return None
+        raise
+    raw = base64.urlsafe_b64decode(data["raw"] + "=" * (-len(data["raw"]) % 4))
+    return raw, data.get("labelIds") or []
+
+
 def find_message_id(mailbox, rfc_message_id):
     """The mailbox's {'id', 'threadId'} for an RFC Message-ID, or None."""
     mid = rfc_message_id.strip().strip("<>")
@@ -294,15 +309,98 @@ def find_message_id(mailbox, rfc_message_id):
     return hits[0] if hits else None
 
 
-def thread_headers(mailbox, thread_id, names=("From", "Date", "In-Reply-To", "References", "Subject",
-                                              "Auto-Submitted", "Precedence", "Content-Type")):
-    """Raw header block (bytes) of every message in a thread, for header parsing."""
-    data = execute(mailbox, client(mailbox).users().threads().get(
-        userId="me", id=thread_id, format="metadata", metadataHeaders=list(names)))
-    out = []
-    for message in data.get("messages") or []:
-        headers = (message.get("payload") or {}).get("headers") or []
-        out.append("".join(f"{h['name']}: {h['value']}\r\n" for h in headers).encode("utf-8"))
+def _header_block(message):
+    headers = (message.get("payload") or {}).get("headers") or []
+    return "".join(f"{h['name']}: {h['value']}\r\n" for h in headers).encode("utf-8")
+
+
+# -- reading only what is new (the reply check, reply_watch.py) ----------------------------
+HEADER_NAMES = ("From", "Date", "In-Reply-To", "References", "Subject", "Auto-Submitted",
+                "Precedence", "Content-Type", "Message-ID")
+BATCH = 50          # Gmail accepts 100 calls per batch; smaller batches are rate-limited less
+
+
+class HistoryExpired(RuntimeError):
+    """The stored historyId is too old for Gmail to list changes from (HTTP 404)."""
+
+
+def history_id(mailbox):
+    """The mailbox's current historyId: the point a later history() call starts from."""
+    return str(profile(mailbox)["historyId"])
+
+
+def history(mailbox, start_id):
+    """What changed in the mailbox after historyId `start_id`.
+    Returns (added, relabelled, history_id): the Gmail ids of new messages, the ids whose
+    UNREAD label changed, and the historyId to start from next time. Spam is included.
+    Raises HistoryExpired when Gmail no longer keeps history that far back."""
+    added, relabelled, latest, token = {}, {}, None, None
+    users = client(mailbox).users()
+    while True:
+        try:
+            page = execute(mailbox, users.history().list(
+                userId="me", startHistoryId=str(start_id), pageToken=token, maxResults=500,
+                historyTypes=["messageAdded", "labelAdded", "labelRemoved"]))
+        except Exception as exc:
+            if _status(exc) == 404:
+                raise HistoryExpired(f"{mailbox}: history {start_id} is no longer kept") from None
+            raise
+        # The first page's historyId: changes made while later pages load are read again
+        # next time, never skipped.
+        latest = latest or str(page.get("historyId") or start_id)
+        for record in page.get("history") or []:
+            for item in record.get("messagesAdded") or []:
+                added[item["message"]["id"]] = True
+            for kind in ("labelsAdded", "labelsRemoved"):
+                for item in record.get(kind) or []:
+                    if "UNREAD" in (item.get("labelIds") or []):
+                        relabelled[item["message"]["id"]] = True
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return list(added), [i for i in relabelled if i not in added], latest or str(start_id)
+
+
+def _metadata_request(mailbox, message_id, names):
+    return client(mailbox).users().messages().get(
+        userId="me", id=message_id, format="metadata", metadataHeaders=list(names))
+
+
+def messages_metadata(mailbox, ids, names=HEADER_NAMES, *, sleep=time.sleep):
+    """{gmail id: (header block bytes, labelIds)} for many messages, read in batches.
+    A message deleted in the meantime is left out. A call that fails inside a batch is
+    repeated on its own with the usual retries, so an error is raised, never swallowed."""
+    out, ids = {}, list(dict.fromkeys(ids))
+    for start in range(0, len(ids), BATCH):
+        chunk, again = ids[start:start + BATCH], []
+
+        def collect(request_id, response, exception):
+            if exception is None:
+                out[request_id] = (_header_block(response), response.get("labelIds") or [])
+            elif _status(exception) != 404:
+                again.append(request_id)
+
+        for attempt in range(RETRIES + 1):
+            again.clear()
+            batch = client(mailbox).new_batch_http_request(callback=collect)
+            for message_id in chunk:
+                batch.add(_metadata_request(mailbox, message_id, names), request_id=message_id)
+            try:
+                batch.execute()
+                break
+            except Exception as exc:
+                if _retryable(exc) and attempt < RETRIES:
+                    _wait(attempt, sleep)
+                    continue
+                _raise_auth(mailbox, exc)
+        for message_id in list(again):
+            try:
+                response = execute(mailbox, _metadata_request(mailbox, message_id, names), sleep=sleep)
+            except Exception as exc:
+                if _status(exc) == 404:
+                    continue
+                raise
+            out[message_id] = (_header_block(response), response.get("labelIds") or [])
     return out
 
 

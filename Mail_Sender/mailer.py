@@ -954,7 +954,9 @@ def _sends_to(starts, addr):
 
 def review():
     """Nightly inbox scan of every sending mailbox: first bounce notices (dead addresses leave
-    Sent, see bounces.py), then replies to retained outgoing Message-IDs (read-only)."""
+    Sent, see bounces.py), then the reply check over the whole scan window (reply_watch.py,
+    read-only). New mail is checked every few minutes by reply_watch.py on its own; this run
+    is the daily safety net behind it."""
     _load_env()
     legacy = os.environ.get("GMAIL_USER", "").strip()
     _senders, mailboxes = load_accounts()
@@ -972,69 +974,9 @@ def review():
             ok = _scan_bounces(account.email, account.password, account)
         if not ok:
             failed.append((account.email, "bounce scan"))
-    by_email = {m.email.lower(): m for m in mailboxes}
-    sent = pipeline.reply_evidence()
-    starts = pipeline.send_starts()
-    if not sent:
-        print("no Sent leads with retained reply evidence to review.")
-        _sync_replies(by_email, legacy, failed, starts)
-        return _review_summary(failed)
-    if len(mailboxes) == 1:
-        groups = {mailboxes[0].email.lower(): sent}
-    else:
-        senders = pipeline.attempt_senders([row[0] for row in sent])
-        groups = {}
-        for row in sent:
-            groups.setdefault((senders.get(row[0]) or legacy).lower(), []).append(row)
-    replied = 0
-    for sender, rows in groups.items():
-        account = by_email.get(sender)
-        if account is None:
-            print(f"WARN: {len(rows)} sent lead(s) from {sender or '(unknown)'} not checked: "
-                  "no password for that mailbox")
-            continue
-        try:
-            try:
-                replied += _review_mailbox(account, rows, starts)
-            except Exception as exc:
-                if not account.failover(exc):
-                    raise
-                replied += _review_mailbox(account, rows, starts)
-        except Exception as exc:  # one unreachable inbox must not stop the others
-            print(f"WARN: reply scan failed for {account.email} [{account.backend}] "
-                  f"({len(rows)} lead(s) not checked): {exc}")
-            failed.append((account.email, "reply scan"))
-    print(f"reviewed {len(sent)} sent lead(s): {replied} replied -> marked 'Replied'.")
-    _sync_replies(by_email, legacy, failed, starts)
+    import reply_watch
+    reply_watch.run(sys.modules[__name__], full=True, failed=failed)
     return _review_summary(failed)
-
-
-def _sync_replies(by_email, legacy, failed, starts=None):
-    """Store every reply to a Replied game (text, status, our mail) for the Replies view, and to
-    every hand-sent direct outreach mail (pipeline.direct_threads, keyed by a negative id)."""
-    import replies
-    groups = {}
-    for appid, raw_email, message_id, started_at, sender in (
-            list(pipeline.replied_threads()) + list(pipeline.direct_threads())):
-        groups.setdefault((sender or legacy or "").lower(), []).append(
-            (appid, raw_email, message_id, started_at))
-    stored = 0
-    for sender, rows in groups.items():
-        account = by_email.get(sender)
-        if account is None:
-            print(f"WARN: replies of {len(rows)} game(s) not stored: no access to {sender or '(unknown)'}")
-            continue
-        try:
-            own = (account.email,)
-            matches = lambda raw, addr, ref, started, own=own: _matches_reply(
-                raw, addr, ref, started, own=own,
-                other_sends=None if starts is None else _sends_to(starts, addr))
-            stored += replies.sync_account(account, rows, matches=matches, since=_imap_since,
-                                           recipient=_recipient, connect=_imap_connect)
-        except Exception as exc:  # one unreachable inbox must not stop the others
-            print(f"WARN: replies sync failed for {account.email} [{account.backend}]: {exc}")
-            failed.append((account.email, "replies sync"))
-    print(f"replies view: {stored} reply message(s) stored")
 
 
 def _review_summary(failed):
@@ -1063,66 +1005,6 @@ def _imap_connect(host):
             if attempt == IMAP_CONNECT_TRIES - 1:
                 raise
             time.sleep(IMAP_RETRY_SECONDS[min(attempt, len(IMAP_RETRY_SECONDS) - 1)])
-
-
-def _review_gmail(account, sent, starts=None):
-    """Gmail API: find the sent mail by Message-ID, then check every message in its thread
-    with the same header rules as the IMAP scan (read-only)."""
-    replied = 0
-    for appid, raw_email, message_id, started_at in sent:
-        addr = _recipient(raw_email)
-        if not addr or not re.fullmatch(r'<[^<>\s"\\]+>', message_id):
-            continue
-        ours = gmail_api.find_message_id(account.email, message_id)
-        if not ours:
-            continue
-        others = None if starts is None else _sends_to(starts, addr)
-        if any(_matches_reply(headers, addr, message_id, started_at, own=(account.email,), other_sends=others)
-               for headers in gmail_api.thread_headers(account.email, ours["threadId"])):
-            pipeline.set_mail_status(appid, "Replied")
-            replied += 1
-            print(f"  REPLIED {appid} <- {addr} (to {account.email} [gmail_api])")
-    return replied
-
-
-def _review_mailbox(account, sent, starts=None):
-    if account.gmail:
-        return _review_gmail(account, sent, starts)
-    import replies
-    imap = _imap_connect(account.imap or IMAP_HOST)
-    replied = 0
-    try:
-        account.imap_login(imap)
-        rows = [(appid, _recipient(raw_email), message_id, started_at)
-                for appid, raw_email, message_id, started_at in sent]
-        rows = [r for r in rows if r[1] and r[3] and re.fullmatch(r'<[^<>\s"\\]+>', r[2])]
-        if not rows:
-            return 0
-        # Read the headers of everything since the oldest send, in INBOX and Spam/Junk, once.
-        # (Searching by sender misses replies from another address; Outlook ignores HEADER
-        # searches.) _matches_reply then requires our Message-ID in In-Reply-To/References
-        # (or, for a reply with no thread headers at all, the address we wrote to and a reply
-        # subject), a later date, and a sender that is not this mailbox or a delivery system.
-        folders = replies.reply_folders(imap)
-        if imap.select(folders[0], readonly=True)[0] != "OK":
-            raise RuntimeError(f"cannot open {folders[0]} of {account.email}")
-        index = replies.header_index(imap, folders, replies.earliest([r[3] for r in rows], _imap_since))
-        own = (account.email,)
-        for appid, addr, message_id, started_at in rows:
-            others = None if starts is None else _sends_to(starts, addr)
-            hit = next((entry for entry in index
-                        if _matches_reply(entry[2], addr, message_id, started_at, own=own,
-                                          other_sends=others)), None)
-            if hit:
-                pipeline.set_mail_status(appid, "Replied")
-                replied += 1
-                sender = replies._sender(replies._header(hit[2]))[1] or "?"
-                where = "" if hit[0] == "INBOX" else f", in {hit[0]}"
-                print(f"  REPLIED {appid} <- {sender} (wrote to {addr}; to {account.email}{where})")
-    finally:
-        with suppress(Exception):
-            imap.logout()
-    return replied
 
 
 def _check_login(acct):
