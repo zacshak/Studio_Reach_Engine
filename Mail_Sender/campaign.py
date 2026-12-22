@@ -598,7 +598,7 @@ def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, 
             break
         if attempted:
             # The first campaign mail after the Steam send keeps the full 2-4 min gap: the
-            # Steam send's last mailbox is not tracked here.
+            # mailboxes the Steam send just used are not tracked here.
             gap = (_pace(account, last_used, mailer, time.monotonic()) if last_used
                    else random.randint(mailer.MIN_GAP, mailer.MAX_GAP))
             if time.monotonic() + gap + 120 >= deadline:

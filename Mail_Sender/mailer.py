@@ -5,7 +5,8 @@ reads its drafted mail (mail_<appid>_<template>.txt in the game's media folder),
 sends it to the lead's email via Gmail SMTP, then flips Mail_status -> 'Sent'.
 
 Spam / soft-ban guards:
-  - a randomized gap between each send (MIN_GAP..MAX_GAP seconds)
+  - a randomized gap between two mails of the same mailbox (MIN_GAP..MAX_GAP seconds), and a
+    short one between any two mails while the mailboxes take turns (SPACING_MIN..SPACING_MAX)
   - plain-text mail, one recipient per message, real From name
 
 Setup (one time):
@@ -58,9 +59,9 @@ _CLOUD = media_store.read_enabled() and not os.path.isdir(MEDIA_DIR)
 SENDER_NAME = "Meshak"              # the From display name
 SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 587
 IMAP_HOST = "imap.gmail.com"
-MIN_GAP, MAX_GAP = 120, 240        # 2–4 min between sends, randomized
-# Campaign send: MIN_GAP..MAX_GAP is kept per mailbox; across the rotation of mailboxes any
-# two mails are at least SPACING_MIN..SPACING_MAX seconds apart.
+MIN_GAP, MAX_GAP = 120, 240        # 2–4 min between two mails of one mailbox, randomized
+# Steam and campaign send (campaign._pace): MIN_GAP..MAX_GAP is kept per mailbox; across the
+# rotation of mailboxes any two mails are at least SPACING_MIN..SPACING_MAX seconds apart.
 SPACING_MIN, SPACING_MAX = 20, 45
 SMTP_RETRY_DELAYS = (300, 900)     # explicit temporary rejections only, not a send-count cap
 # libsql (0.1.11, latest) has no network timeout and holds the GIL while it waits, so an
@@ -746,7 +747,9 @@ def main(dry_run=False, limit=None):
         _summary(stats, len(valid), "")
         return int(bool(uncertain))
 
-    processed, attempted, error = 0, False, ""
+    import campaign                    # the pacing shared with the campaign send
+    this = sys.modules[__name__]
+    processed, last_used, error = 0, {}, ""
     confirmed = set()
     try:
         for appid, to, raw in valid:
@@ -795,20 +798,21 @@ def main(dry_run=False, limit=None):
                 continue
             # No mailbox check here: addresses are verified once, when the game is accepted
             # (verify.yml). A dead address found later is caught by the nightly bounce scan.
-            account = _pick_sender(senders, pipeline.sent_last_24h())
+            account = campaign._pick_ready(this, senders, pipeline.sent_last_24h(), last_used,
+                                           time.monotonic())
             if account is None:
                 print("All sending accounts reached their 24h caps. "
                       "Remaining mails stay Scheduled for the next Send.")
                 processed -= 1
                 break
-            if attempted:
-                gap = random.randint(MIN_GAP, MAX_GAP)
+            if last_used:
+                gap = campaign._pace(account, last_used, this, time.monotonic())
                 if time.monotonic() + gap + 120 >= deadline:
                     stats["deferred"] += 1
                     break
                 print(f"    waiting {gap}s before next…")
                 time.sleep(gap)
-            attempted = True
+            last_used[account.email] = time.monotonic()
             outcome = _deliver(appid, to, subject, body, raw, account, deadline)
             if outcome == "interrupted":
                 stats["uncertain"] += 1

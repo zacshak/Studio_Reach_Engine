@@ -101,7 +101,7 @@ export function registerWorkflowTools(server, env, run) {
   tool('get_workflow_runs', 'Recent GitHub Actions runs of a workflow with status and conclusion.',
     { workflow: z.enum([...WORKFLOWS, 'send']), limit: z.number().int().min(1).max(20).default(5) }, READ,
     args => review(env, '/api/workflows/runs', args));
-  tool('send_scheduled_mails', 'SENDS REAL EMAIL. Starts send.yml, which emails every Scheduled game one at a time (2-4 minutes apart) and queues their social research. Requires confirm="SEND_REAL_EMAILS". Check get_workflow_runs first so a run is not started twice.',
+  tool('send_scheduled_mails', 'SENDS REAL EMAIL. Starts send.yml, which emails every Scheduled game one at a time (2-4 minutes apart per mailbox, mailboxes taking turns) and queues their social research. Requires confirm="SEND_REAL_EMAILS". Check get_workflow_runs first so a run is not started twice.',
     { confirm: z.literal('SEND_REAL_EMAILS') }, SEND, () => review(env, '/api/act', { action: 'trigger', workflow: 'send' }));
   tool('get_r2_folder', 'List the stored R2 objects of a game, by appid (current index) or by folder name (to check leftovers after deletion).',
     { appid: appid.optional(), folder: z.string().min(1).max(300).optional() }, READ, args => r2Folder(env, args));
