@@ -235,9 +235,9 @@ nothing needs to be open. Only approved mails are sent. Set the worker variable
 `AUTO_SEND=off` to disable it.
 
 **Manual:** the **📨 Send scheduled mails** button (Home or Mail view) → fires `send.yml`.
-The run works through the `Scheduled` rows **one at a time**. Steam mails are paced 2–4 min
-apart. Campaign mails keep 2–4 min between two mails from the *same* mailbox and rotate
-across the mailboxes 20–45 s apart, so more mailboxes means faster sending. For
+The run works through the `Scheduled` rows **one at a time**, Steam mails first, then campaign
+mails. Both keep 2–4 min between two mails from the *same* mailbox and rotate across the
+mailboxes 20–45 s apart, so more mailboxes means faster sending. For
 each row it reads the draft from the R2 manifest (the address was verified at Accept; there
 is no second check here, and a dead address found later is caught by the nightly bounce
 scan), then claims that single row `Scheduled → Sending` just before SMTP submission and flips it

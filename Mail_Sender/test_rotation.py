@@ -69,6 +69,24 @@ class RotationTest(unittest.TestCase):
         self.assertEqual(mailer.main(), 0)
         self.send.assert_not_called()
 
+    def test_each_mailbox_keeps_its_own_gap_and_mails_rotate_with_a_short_spacing(self):
+        self.seed(3)
+        clock = [1000.0]
+        waits, sent = [], []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            clock[0] += seconds
+        mailer.time.sleep.side_effect = sleep
+        mailer.time.monotonic.side_effect = lambda: clock[0]
+        self.send.side_effect = lambda user, *a, **k: sent.append((user, clock[0]))
+        with patch.object(mailer, "MIN_GAP", 100), patch.object(mailer, "MAX_GAP", 100), \
+                patch.object(mailer, "SPACING_MIN", 10), patch.object(mailer, "SPACING_MAX", 10):
+            self.assertEqual(mailer.main(), 0)
+        # b follows a after the short spacing; a then waits out the rest of its own gap
+        self.assertEqual(waits, [10, 90])
+        self.assertEqual(sent, [("a@studio.test", 1000), ("b@studio.test", 1010), ("a@studio.test", 1100)])
+
     def test_status_shows_why_an_account_is_not_sending(self):
         self.seed(1)
         mailer.main()

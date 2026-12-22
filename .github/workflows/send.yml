@@ -1,6 +1,7 @@
 name: Send mails
 
-# Sends the approved (Mail_status='Scheduled') cold mails from Gmail, paced 2-4 min apart.
+# Sends the approved (Mail_status='Scheduled') cold mails from our mailboxes. Each mailbox waits
+# 2-4 min between its own mails; the mailboxes take turns, 20-45 s apart.
 # Started by the dashboard's Send button, and automatically by the dashboard worker's cron
 # (webapp/autosend.js) whenever approved mails wait and an account's rolling 24h cap has
 # room. Only mails you approved are sent, so outbound always has a human gate. Cloud send reads each
