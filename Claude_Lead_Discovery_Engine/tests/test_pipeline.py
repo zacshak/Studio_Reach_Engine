@@ -75,6 +75,19 @@ class PipelineTest(unittest.TestCase):
         return sqlite3.connect(self.db)
 
     # ---- schema / init -------------------------------------------------
+    def test_repeated_lookups_use_an_index_not_a_full_scan(self):
+        """Turso bills scanned rows, so the queries that run all day must not read whole tables."""
+        pipeline.init_tracker()
+        with closing(sqlite3.connect(self.db)) as conn:
+            for query in (
+                    "SELECT appid FROM scrape_tracker WHERE Mail_status='Pending' ORDER BY appid",
+                    "SELECT 1 FROM mail_replies r WHERE r.appid = -5 AND r.direction <> 'out'",
+                    "SELECT sender FROM mail_send_log WHERE sent_at >= datetime('now','-1 day')",
+                    "SELECT count(*) FROM mail_send_attempt t JOIN scrape_tracker s ON s.appid=t.appid "
+                    "WHERE s.Mail_status='Sending' AND t.sender='a@b.c'"):
+                plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + query)]
+                self.assertFalse([step for step in plan if step.startswith("SCAN")], (query, plan))
+
     def test_direct_outreach_is_registered_once_and_listed_as_negative_threads(self):
         key = pipeline.add_direct_outreach("Strategy 12", "Studio X", "Jobs@X.example", "Me@Mail.example",
                                            "abc@mail.gmail.com", "2026-12-08T11:45:05Z", contact="Ann")

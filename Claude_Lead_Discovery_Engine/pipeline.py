@@ -581,6 +581,14 @@ def init_tracker():
             conn.execute("ALTER TABLE mail_replies ADD COLUMN direction TEXT NOT NULL DEFAULT 'in'")
         create("mail_send_log_sender_time", "CREATE INDEX IF NOT EXISTS mail_send_log_sender_time "
                "ON mail_send_log(sender, sent_at)")
+        # Turso bills every row a query scans. The dashboard and the send loop repeat these
+        # lookups all day, so without an index each one re-reads the whole table.
+        create("mail_send_log_time", "CREATE INDEX IF NOT EXISTS mail_send_log_time "
+               "ON mail_send_log(sent_at, sender)")
+        create("mail_replies_appid", "CREATE INDEX IF NOT EXISTS mail_replies_appid "
+               "ON mail_replies(appid)")
+        create("scrape_tracker_status", "CREATE INDEX IF NOT EXISTS scrape_tracker_status "
+               "ON scrape_tracker(Mail_status, triage_decision, scrape_status)")
         # Column order is not a contract. Preserve additive columns, indexes and triggers.
         # guarantee the columns the trigger reads exist on newly_added, so an insert
         # can never abort with "no such column: NEW.x" (see _TRIGGER_NEEDS)
