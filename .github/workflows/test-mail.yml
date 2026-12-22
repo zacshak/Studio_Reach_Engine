@@ -3,12 +3,22 @@ name: Test mail (spam check)
 # One-off manual test: send a single cold-mail-style message to a test inbox through the
 # real Gmail SMTP path (from a GitHub runner, so it reflects the runner IP's reputation).
 # Use it to check whether outreach lands in inbox vs spam. Manual only.
+# all_mailboxes: every sending mailbox mails two of our own inboxes and the folder each mail
+# landed in is reported (Mail_Sender/placement_test.py). Queued with the send job.
 on:
   workflow_dispatch:
     inputs:
       to:
-        description: "Recipient inbox"
-        required: true
+        description: "Recipient inbox (single test mail)"
+        default: ""
+      all_mailboxes:
+        description: "Test every sending mailbox against our own Gmail and Outlook inboxes"
+        type: boolean
+        default: false
+
+concurrency:
+  group: send                  # never at the same time as a real send run
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -16,12 +26,35 @@ permissions:
 jobs:
   test-mail:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
+      - name: Install deps
+        if: inputs.all_mailboxes
+        run: pip install --quiet libsql==0.1.11 boto3==1.43.22 cryptography==50.0.1 google-auth==2.62.2 google-api-python-client==2.202.0
+      - name: Service account key file (Gmail API)
+        if: inputs.all_mailboxes
+        env:
+          GOOGLE_SA_KEY: ${{ secrets.GOOGLE_SA_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$GOOGLE_SA_KEY" > "$RUNNER_TEMP/google-sa-key.json"
+          echo "GOOGLE_SA_KEY_FILE=$RUNNER_TEMP/google-sa-key.json" >> "$GITHUB_ENV"
+      - name: Test every mailbox
+        if: inputs.all_mailboxes
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          SENDER_ACCOUNTS: ${{ secrets.SENDER_ACCOUNTS }}
+          MS_TOKEN_KEY: ${{ secrets.MS_TOKEN_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -u Mail_Sender/placement_test.py
       - name: Send one test mail
+        if: ${{ !inputs.all_mailboxes }}
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
