@@ -335,7 +335,7 @@ run summary and log.
 cannot: a catch-all address, or one whose server refused the check. The address gets one short
 mail, once ever, from a separate test mailbox (login encrypted in `oauth_tokens`, row
 `bounce-probe`; never in `sender_accounts`, so no outreach leaves it). The lead stays in
-`Verifying` meanwhile. For a campaign lead only the To and Cc it would use are tested, in one mail.
+`Verifying` meanwhile. For a campaign lead only the To and Cc it would use are tested, in one mail with the same To and Cc.
 No daily limit is set here; when Gmail refuses to send more, sending pauses and resumes by itself.
 Without a `bounce-probe` row nothing is tested and catch-all counts as `valid` again.
 
