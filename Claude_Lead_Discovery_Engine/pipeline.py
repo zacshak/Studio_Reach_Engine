@@ -168,6 +168,29 @@ _SENDER_ACCOUNTS_SCHEMA = """(
     added_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )"""
 # Microsoft sign-in tokens for sending accounts, encrypted with MS_TOKEN_KEY (GitHub secret).
+# Test mails to addresses no checker can settle (Mail_Sender/address_probe.py). One row per
+# address, its history in address_test_log; webapp/address-tests.js keeps the same schema.
+_ADDRESS_TESTS_SCHEMA = """(
+    email      TEXT PRIMARY KEY,
+    status     TEXT NOT NULL,
+    why        TEXT,
+    batch      TEXT,
+    message_id TEXT,
+    queued_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at    TEXT,
+    status_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    detail     TEXT,
+    reply      TEXT
+)"""
+_ADDRESS_TEST_LOG_SCHEMA = """(
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    email   TEXT NOT NULL,
+    at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    event   TEXT NOT NULL,
+    detail  TEXT,
+    notice  TEXT
+)"""
+_ADDRESS_TEST_STATE_SCHEMA = "(id INTEGER PRIMARY KEY CHECK (id = 1), paused_until TEXT, reason TEXT)"
 _OAUTH_TOKENS_SCHEMA = """(
     email       TEXT PRIMARY KEY,
     token_enc   TEXT NOT NULL,
@@ -568,6 +591,15 @@ def init_tracker():
         create("sender_accounts", f"CREATE TABLE IF NOT EXISTS sender_accounts {_SENDER_ACCOUNTS_SCHEMA}")
         create("mail_send_log", f"CREATE TABLE IF NOT EXISTS mail_send_log {_MAIL_SEND_LOG_SCHEMA}")
         create("oauth_tokens", f"CREATE TABLE IF NOT EXISTS oauth_tokens {_OAUTH_TOKENS_SCHEMA}")
+        create("address_tests", f"CREATE TABLE IF NOT EXISTS address_tests {_ADDRESS_TESTS_SCHEMA}")
+        create("address_test_log", f"CREATE TABLE IF NOT EXISTS address_test_log {_ADDRESS_TEST_LOG_SCHEMA}")
+        create("address_test_state", f"CREATE TABLE IF NOT EXISTS address_test_state {_ADDRESS_TEST_STATE_SCHEMA}")
+        create("address_tests_status", "CREATE INDEX IF NOT EXISTS address_tests_status "
+               "ON address_tests(status, sent_at)")
+        create("address_test_log_email", "CREATE INDEX IF NOT EXISTS address_test_log_email "
+               "ON address_test_log(email, id)")
+        create("address_test_log_at", "CREATE INDEX IF NOT EXISTS address_test_log_at "
+               "ON address_test_log(at)")
         create("mail_replies", f"CREATE TABLE IF NOT EXISTS mail_replies {_MAIL_REPLIES_SCHEMA}")
         create("reply_reviews", f"CREATE TABLE IF NOT EXISTS reply_reviews {_REPLY_REVIEWS_SCHEMA}")
         create("direct_outreach", f"CREATE TABLE IF NOT EXISTS direct_outreach {_DIRECT_OUTREACH_SCHEMA}")
@@ -1608,6 +1640,7 @@ def previous_mail_to(email, *, appid=None):
             row = conn.execute(
                 "SELECT studio, mail_status, sent_at FROM research_campaign "
                 "WHERE mail_status IN ('Sending','Sent','Bounced') "
+                "AND (mail_status<>'Bounced' OR sent_at IS NOT NULL) "   # a bounced test mail is not a pitch
                 "AND (lower(trim(to_email))=? OR lower(trim(cc_email))=?) ORDER BY sent_at LIMIT 1",
                 (key, key)).fetchone()
             if row:
@@ -1618,6 +1651,20 @@ def previous_mail_to(email, *, appid=None):
                 "ORDER BY sent_at LIMIT 1", (key,)).fetchone()
             if row:
                 return f"the {row[1] or 'direct'} mail to {row[0]}{' (' + str(row[2])[:10] + ')' if row[2] else ''}"
+    return None
+
+
+def address_hold(*emails):
+    """Why no mail may go to these addresses now, or None. Only an address whose test mail is
+    in state ok, or that never needed one, is free (Mail_Sender/address_probe.py)."""
+    _ensure()
+    with closing(_ro()) as conn:
+        for email in emails:
+            key = normalize_email(email).casefold()
+            row = key and conn.execute("SELECT status, detail FROM address_tests WHERE email=? AND status<>'ok'",
+                                       (key,)).fetchone()
+            if row:
+                return f"test mail to {key} is {row[0]}{f' ({row[1]})' if row[1] else ''}"
     return None
 
 

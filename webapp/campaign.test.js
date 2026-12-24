@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { campaignList, campaignAct, CAMPAIGN_FIELDS, CAMPAIGN_SCHEMA, CAMPAIGN_COLUMNS, CAMPAIGN_SCHEDULED_SQL } from './campaign.js';
 import { autoSend } from './autosend.js';
+import { ADDRESS_TEST_SCHEMAS, addressHistory } from './address-tests.js';
 
 function fixture() {
   const db = new DatabaseSync(':memory:');
   db.exec(CAMPAIGN_SCHEMA);
   for (const [name, kind] of CAMPAIGN_COLUMNS) db.exec(`ALTER TABLE research_campaign ADD COLUMN ${name} ${kind}`);
   db.exec("CREATE TABLE mail_replies (reply_id TEXT PRIMARY KEY, appid INTEGER NOT NULL, direction TEXT NOT NULL DEFAULT 'in')");
+  for (const schema of ADDRESS_TEST_SCHEMAS) db.exec(schema);
   const sql = async (_env, stmts) => stmts.map(([query, ...args]) => db.prepare(query).all(...args).map(row => Object.values(row)));
   const add = (id, extra = {}) => {
     db.prepare("INSERT INTO research_campaign (strategy, id, studio, best_email) VALUES ('strategy18', ?, ?, ?)").run(id, `Studio ${id}`, `hi@s${id}.test`);
@@ -106,13 +108,13 @@ test('a missing table is created with every column, then the read is repeated', 
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE TABLE mail_replies (reply_id TEXT PRIMARY KEY, appid INTEGER NOT NULL, direction TEXT NOT NULL DEFAULT 'in')");
   const sql = async (_env, stmts) => stmts.map(([query, ...args]) => db.prepare(query).all(...args).map(row => Object.values(row)));
-  assert.deepEqual(await campaignList({}, sql), { campaigns: [], leads: [] });
+  assert.deepEqual(await campaignList({}, sql), { campaigns: [], leads: [], tests: [], testsPaused: null });
 });
 
 test('automatic send starts a run when only campaign mails are approved', async () => {
   const { db, sql, add } = fixture();
   add(1, { mail_status: 'Scheduled' });
-  db.exec(`CREATE TABLE scrape_tracker(appid INTEGER PRIMARY KEY, Mail_status TEXT, Require_Socials INTEGER DEFAULT 0, Socials_Request_ID TEXT, Socials_Data TEXT DEFAULT '{}');
+  db.exec(`CREATE TABLE scrape_tracker(appid INTEGER PRIMARY KEY, Mail_status TEXT, emails TEXT, Require_Socials INTEGER DEFAULT 0, Socials_Request_ID TEXT, Socials_Data TEXT DEFAULT '{}');
     CREATE TABLE sender_accounts(email TEXT PRIMARY KEY, daily_cap INTEGER, last_status TEXT);
     CREATE TABLE mail_send_log(id INTEGER PRIMARY KEY, appid INTEGER, sender TEXT, sent_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE mail_send_attempt(appid INTEGER PRIMARY KEY, sender TEXT);
@@ -128,6 +130,21 @@ test('automatic send starts a run when only campaign mails are approved', async 
   assert.match(calls.at(-1)[1], /send\.yml\/dispatches$/);
   db.exec("UPDATE research_campaign SET mail_status='Sent'");
   assert.equal(await autoSend(env, sql, { now, fetcher }), 'nothing approved');
+});
+
+test('test mails come with the leads, a held mail is not sendable, and the history reads in order', async () => {
+  const { db, sql, add } = fixture();
+  add(1, { mail_status: 'Scheduled', to_email: 'Hi@s1.test' });
+  add(2, { mail_status: 'Scheduled', to_email: 'hi@s2.test', cc_email: 'cc@s2.test' });
+  add(3, { mail_status: 'Scheduled', to_email: 'hi@s3.test' });
+  db.exec(`INSERT INTO address_tests(email, status, detail) VALUES ('hi@s1.test','delayed','still trying'),('cc@s2.test','blocked','spam'),('hi@s3.test','ok','');
+    INSERT INTO address_test_state VALUES (1, datetime('now','+1 hour'), 'daily limit');
+    INSERT INTO address_test_log(email, event, detail) VALUES ('hi@s1.test','sent',''),('hi@s1.test','read',''),('hi@s1.test','delayed','still trying')`);
+  assert.equal((await sql({}, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0], 1);
+  const { tests, testsPaused } = await campaignList({}, sql);
+  assert.deepEqual(tests.map(t => [t.email, t.status]).sort(), [['cc@s2.test', 'blocked'], ['hi@s1.test', 'delayed'], ['hi@s3.test', 'ok']]);
+  assert.equal(testsPaused.reason, 'daily limit');
+  assert.deepEqual((await addressHistory({}, sql, ' HI@s1.test ')).events.map(e => e.event), ['sent', 'delayed']);
 });
 
 test('reject keeps a reason (given, or what research said) and restore clears it', async () => {

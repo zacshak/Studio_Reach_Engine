@@ -2,17 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { autoSend, AUTO_SEND_SQL } from './autosend.js';
+import { ADDRESS_TEST_SCHEMAS } from './address-tests.js';
 import worker from './worker.js';
 
 const ON_TEN = Date.parse('2026-11-14T12:10:00Z');
 
 function fixture() {
   const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE scrape_tracker(appid INTEGER PRIMARY KEY, Mail_status TEXT, Require_Socials INTEGER DEFAULT 0, Socials_Request_ID TEXT);
+  db.exec(`CREATE TABLE scrape_tracker(appid INTEGER PRIMARY KEY, Mail_status TEXT, emails TEXT, Require_Socials INTEGER DEFAULT 0, Socials_Request_ID TEXT);
     CREATE TABLE sender_accounts(email TEXT PRIMARY KEY, daily_cap INTEGER, last_status TEXT);
     CREATE TABLE mail_send_log(appid INTEGER, sender TEXT, sent_at TEXT);
     CREATE TABLE mail_send_attempt(appid INTEGER PRIMARY KEY, sender TEXT);
     INSERT INTO sender_accounts VALUES ('a@x', 2, 'ok'), ('paused@x', 0, 'paused (daily cap 0)'), ('broken@x', 5, 'login failed');`);
+  for (const schema of ADDRESS_TEST_SCHEMAS) db.exec(schema);
   const sql = async (_env, stmts) => stmts.map(([q, ...args]) => db.prepare(q).all(...args).map(r => Object.values(r)));
   return { db, sql };
 }
@@ -29,6 +31,17 @@ function github({ last = null } = {}) {
 }
 
 const env = { GH_REPO: 'o/r', GH_PAT: 't' };
+
+test('a game on hold for a test mail does not start a run; it does once the test is ok', async () => {
+  const { db, sql } = fixture();
+  db.exec("INSERT INTO scrape_tracker(appid, Mail_status, emails) VALUES (1,'Scheduled','Hi@X.co, other@x.co')");
+  db.exec("INSERT INTO address_tests(email, status) VALUES ('hi@x.co','delayed')");
+  const { calls, fetcher } = github();
+  assert.equal(await autoSend(env, sql, { now: ON_TEN, fetcher }), 'nothing approved');
+  db.exec("UPDATE address_tests SET status='ok'");
+  assert.equal(await autoSend(env, sql, { now: ON_TEN, fetcher }), 'started');
+  assert.equal(calls.filter(c => c.method === 'POST').length, 1);
+});
 const dispatched = calls => calls.filter(c => c.method === 'POST').map(c => c.url);
 
 test('starts send.yml when approved mails wait and an account has room', async () => {

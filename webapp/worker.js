@@ -6,6 +6,7 @@
 //   GET  /api/state   -> Home counts + all review views (1 DB round-trip + 1 R2 get)
 //   GET  /api/replies -> studio replies for the Replies view (newest first, with both mails,
 //                        each conversation's review record and review_state)
+//   GET  /api/address-test?email= -> history of the test mail to one address (address-tests.js)
 //   GET  /api/campaign -> research campaign leads for the Campaign view (see campaign.js)
 //   POST /api/campaigns/save, /import, /templates, /templates/save -> campaigns.js
 //   POST /api/campaign/act -> {action, leads:[{strategy,id}]} accept / approve / unschedule / redraft /
@@ -37,6 +38,7 @@ import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
 import { readWithSchema } from './schema.js';
+import { ADDRESS_TEST_SCHEMAS, addressHistory, testsFrom, testStatements } from './address-tests.js';
 import { campaignList, campaignAct, withCampaignSchema } from './campaign.js';
 import { saveCampaign, importLeads, campaignTemplates, saveTemplates } from './campaigns.js';
 import { campaignQueue, campaignContext, saveResearch } from './campaign-work.js';
@@ -255,7 +257,7 @@ export function homeCounts(rows) {
 async function state(env) {
   const [index, db] = await Promise.all([
     getJSON(env, "index.json"),
-    sql(env, [
+    readWithSchema(env, sql, ADDRESS_TEST_SCHEMAS, [
       [VIEW_SQL.pending], [VIEW_SQL.passed], [VIEW_SQL.flagged], [VIEW_SQL.noMail],
       ["SELECT appid, emails FROM scrape_tracker WHERE Mail_status='Drafted' ORDER BY appid"],
       [VIEW_SQL.counts],
@@ -271,13 +273,15 @@ async function state(env) {
       [VIEW_SQL.scheduledGames],
       [VIEW_SQL.socials],
       [VIEW_SQL.added],
+      ...testStatements(true),
     ]),
   ]);
-  const [pending, passed, flagged, noMail, drafted, counts, reviews, issues, verifying, senders, releases, devGames, bounced, accepted, repliesUnread, scheduledGames, socials, added] = db;
+  const [pending, passed, flagged, noMail, drafted, counts, reviews, issues, verifying, senders, releases, devGames, bounced, accepted, repliesUnread, scheduledGames, socials, added, tests, testPause] = db;
   const ids = rows => rows.map(r => Number(r[0]));
   const home = { ...homeCounts(counts), bounced: Number(bounced?.[0]?.[0]) || 0 };
   return {
     index: index || {},
+    ...testsFrom(tests, testPause),     // test mails that are not ok yet (address-tests.js)
     counts: home,
     pending: ids(pending),
     passed: ids(passed),
@@ -509,6 +513,7 @@ export default {
           response = json(await workflowRuns(env, await req.json()));
         if (path === "/api/state") response = json(await state(env));
         if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env));
+        if (path === "/api/address-test" && req.method === "GET") response = json(await addressHistory(env, sql, new URL(req.url).searchParams.get("email")));
         if (path === "/api/campaign" && req.method === "GET") response = json(await campaignList(env, sql));
         if (req.method === "POST" && path === "/api/campaign/queue") response = json(await campaignQueue(env, await req.json(), sql));
         if (req.method === "POST" && path === "/api/campaign/context") response = json(await campaignContext(env, await req.json(), sql));

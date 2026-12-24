@@ -3,7 +3,10 @@ name: Verify accepted games
 # Fired by the dashboard's Accept / Accept all. Each 'Verifying' game gets its email checked
 # (own SMTP check, QEV then Abstract fallback) and its R2 media checked (rebuilt from Steam if it was
 # purged after an earlier send). Then it moves to Accepted, or back to "no email" when the
-# address is dead. One run handles every Verifying game, so queued runs collapse safely.
+# address is dead. An address only a real mail can settle (catch-all, or a server that refuses
+# the checker) gets one mail from the separate test mailbox: the last step sends those, waits
+# 5 minutes for a bounce and finishes the leads (Mail_Sender/address_probe.py).
+# One run handles every Verifying game, so queued runs collapse safely.
 on:
   workflow_dispatch: {}
 
@@ -17,14 +20,14 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 240         # Steam step up to 165 min, then the campaign step up to 60
+    timeout-minutes: 330         # Steam step up to 165 min, campaign step up to 60, test mails up to 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
       - name: Install deps
-        run: pip install --quiet libsql==0.1.11 boto3==1.43.22 dnspython==2.7.0 Pillow==12.2.0
+        run: pip install --quiet libsql==0.1.11 boto3==1.43.22 dnspython==2.7.0 Pillow==12.2.0 cryptography==50.0.1
       - name: Verify accepted games
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
@@ -54,3 +57,20 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           VERIFY_TIME_BUDGET_SECONDS: "3600"
         run: python -u Mail_Sender/campaign.py --verify
+      - name: Send the test mails and finish their leads
+        if: always()
+        env:
+          MS_TOKEN_KEY: ${{ secrets.MS_TOKEN_KEY }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          QEV_API_KEY: ${{ secrets.QEV_API_KEY }}
+          ABSTRACT_API_KEY: ${{ secrets.ABSTRACT_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          R2_PUBLIC_BASE: ${{ secrets.R2_PUBLIC_BASE }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          VERIFY_TIME_BUDGET_SECONDS: "3600"
+          TEST_MAIL_BUDGET_SECONDS: "3600"
+        run: python -u Mail_Sender/address_probe.py --run

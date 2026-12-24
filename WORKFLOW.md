@@ -69,7 +69,7 @@ All local/manual commands still exist through the one launcher: `python SRE.py <
 
   **Dead addresses** (see *Email verification* and *Bounces* below) clear the email:
   `emails=''`, `scrape_status='no_email'`, back to `Triaged` (or `Pending`), with
-  `email_issue` (JSON: email, reason, source `accept`/`send`/`bounce`, time) shown as a badge
+  `email_issue` (JSON: email, reason, source `accept`/`test`/`send`/`bounce`, time) shown as a badge
   on the card. Research a new address, then Accept again. At send time and on a bounce, an
   address that was already researched (`scrape_status='scraped'`) makes the game `Invalid`
   instead, so it cannot loop. Addresses known to be invalid are never saved again (scrapers
@@ -304,15 +304,15 @@ counts. There is no daily email-count cap. The job stops between mails after 330
 to avoid the runner's 350-minute hard timeout. Unprocessed rows stay `Scheduled`.
 **Email verification** (`Email_Verifier/`) runs once, when a game is accepted
 (`verify.yml`, `Mail_Sender/verify_accepted.py`): `valid` → Accepted, `invalid` → email
-cleared (no-email), `unknown` → not accepted (email kept, retry later). Each check is capped
+cleared (no-email), catch-all or `unknown` → a test mail decides (below). Each check is capped
 at 60 s; definitive results are cached in `email_verification_cache`:
 1. Own SMTP check (`smtp_check.py`, free): syntax → DNS MX (lowest preference first;
    A-record fallback; no domain / null MX → `invalid`) → connect to the MX on port 25,
    `MAIL FROM` our sender, `RCPT TO` the address, then `RCPT TO` a random address at the
    same domain. No message is ever sent. `valid` = the address is accepted and the random
    one is refused. `invalid` = only an explicit "no such mailbox" answer (5.1.x / 5.2.1 or
-   that wording). Catch-all domains (the random address is accepted too) count as `valid`:
-   no checker can prove those mailboxes, QEV included, and a bounce is caught nightly.
+   that wording). Catch-all domains (the random address is accepted too) come back as `valid`
+   with `accept_all`: no checker can prove those mailboxes, QEV included, so they get a test mail.
    Policy/IP blocks (5.7.x), greylisting (4xx) and timeouts are `unknown`. Role addresses (`info@`, `contact@`) are not penalised.
 2. Only `unknown` results go to QuickEmailVerification (`QEV_API_KEY`, 100 free credits a
    day).
@@ -330,6 +330,30 @@ To check a pasted list of addresses that are not games (no database, no mail sen
 manual **Verify email list** workflow (`verify-emails.yml`, `Email_Verifier/verify_list.py`) with
 the addresses as its input (max 100); the verdict table (send / do not send / unknown) is in the
 run summary and log.
+
+**Test mails** (`Mail_Sender/address_probe.py`, last step of `verify.yml`) settle what the checkers
+cannot: a catch-all address, or one whose server refused the check. The address gets one short
+mail, once ever, from a separate test mailbox (login encrypted in `oauth_tokens`, row
+`bounce-probe`; never in `sender_accounts`, so no outreach leaves it). The lead stays in
+`Verifying` meanwhile. For a campaign lead only the To and Cc it would use are tested, in one mail.
+No daily limit is set here; when Gmail refuses to send more, sending pauses and resumes by itself.
+Without a `bounce-probe` row nothing is tested and catch-all counts as `valid` again.
+
+| `address_tests.status` | Meaning | What happens to the lead |
+|---|---|---|
+| `queued`, `sending`, `waiting` | not sent yet, being sent, sent under 5 minutes ago | waits in `Verifying` |
+| `ok` | no bounce after 5 minutes (still watched for 5 days) | goes on |
+| `delayed` | Gmail reports it is still trying (usually after a day) | held: its mail is not sent |
+| `blocked` | refused as spam or by policy: not proof of a dead address | not accepted, reason shown; held if already accepted |
+| `bounced` | dead address, or a server that stayed unreachable for about 3 days | campaign lead `Bounced`; game back to no-email |
+
+`reply-watch.yml` reads the test mailbox (inbox and Spam) every 10 minutes. A late bounce takes the
+lead out of `Accepted`, `Drafted` or `Scheduled`; a mail already sent only gets its campaign lead
+marked `Bounced` (unless the studio answered). `delayed` returns to `ok` 5 days after sending if no
+bounce came. Nothing is sent to an address whose test is in any state but `ok`
+(`pipeline.address_hold`). Every step is kept in `address_test_log` and shown under **Test mail
+history** on the lead, with any answer the studio gave. When a result leaves work and no verify run
+is active, the same job starts `verify.yml`.
 
 **Bounces** (`Mail_Sender/bounces.py`, nightly in `review-mails.yml` before the reply
 scan): reads bounce notices
@@ -462,7 +486,8 @@ A lead has its own mail state in `mail_status` and never enters `scrape_tracker`
 - **Verify** (`Mail_Sender/campaign.py --verify`, second step of `verify.yml`) checks every
   address. Failed ones are dropped and the lead goes on with the rest: To is the first valid
   address in research order, Cc is at most one other valid address of type Company,
-  Personal/named or Careers. With no valid address the lead returns to `New` with `email_issue`.
+  Personal/named or Careers. With no valid address the lead returns to `New` with `email_issue`,
+  or becomes `Bounced` when test mails bounced and nothing else is left.
 - **Research, then draft** (agent, through the MCP tools `list_campaign_queue`,
   `get_campaign_context`, `save_campaign_research`, `save_campaign_draft`; rules in webapp
   `campaign-work.js`). The agent researches what the studio did in the last 30 days and saves

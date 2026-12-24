@@ -6,15 +6,17 @@
 import { dispatchWorkflow } from './agent-actions.js';
 import { queueSocialsStatement } from './socials.js';
 import { campaignScheduled } from './campaign.js';
+import { ADDRESS_TEST_SCHEMAS, FIRST_EMAIL, onHold } from './address-tests.js';
+import { readWithSchema } from './schema.js';
 
 export const AUTO_SEND_EVERY_MIN = 10;
 export const MIN_GAP_MINUTES = 30; // never start a run within 30 min of the previous one
 
-// [scheduled mails, accounts with room]. "Room" mirrors mailer.py: sent in the last 24h
+// [scheduled mails not on hold for a test mail, accounts with room]. "Room" mirrors mailer.py: sent in the last 24h
 // plus mails it is sending right now, against its daily_cap. Only accounts whose last
 // login check was ok count, so a broken account cannot keep starting empty runs.
 export const AUTO_SEND_SQL = `SELECT
-  (SELECT count(*) FROM scrape_tracker WHERE Mail_status='Scheduled'),
+  (SELECT count(*) FROM scrape_tracker WHERE Mail_status='Scheduled' AND NOT ${onHold(FIRST_EMAIL)}),
   (SELECT count(*) FROM sender_accounts a WHERE a.daily_cap > 0 AND a.last_status LIKE 'ok%'
      AND a.daily_cap > (SELECT count(*) FROM mail_send_log l WHERE l.sender=a.email AND l.sent_at >= datetime('now','-1 day'))
        + (SELECT count(*) FROM mail_send_attempt t JOIN scrape_tracker s ON s.appid=t.appid
@@ -39,7 +41,7 @@ async function latestSendRun(env, fetcher) {
 export async function autoSend(env, sql, { now = Date.now(), fetcher = fetch } = {}) {
   if (env.AUTO_SEND === 'off') return 'disabled';
   if (new Date(now).getUTCMinutes() % AUTO_SEND_EVERY_MIN) return 'not this minute';
-  const [[[scheduled, room]]] = await sql(env, [[AUTO_SEND_SQL]]);
+  const [[[scheduled, room]]] = await readWithSchema(env, sql, ADDRESS_TEST_SCHEMAS, [[AUTO_SEND_SQL]]);
   // Research campaign mails are sent by the same run, after the Steam mails.
   let campaign = 0;
   if (!Number(scheduled)) {
