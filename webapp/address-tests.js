@@ -20,7 +20,7 @@ export const FIRST_EMAIL = "substr(emails, 1, instr(emails || ',', ',') - 1)";
 
 const FIELDS = ['email', 'status', 'why', 'batch', 'sent_at', 'status_at', 'detail', 'reply'];
 // Not ok = every other state, written out so the index on status is used.
-const OPEN = "WHERE status IN ('queued','sending','waiting','delayed','blocked','bounced')";
+const OPEN = "WHERE status IN ('queued','sending','waiting','blocked','bounced')";
 const testsSql = where => `SELECT ${FIELDS.join(', ')} FROM address_tests ${where} ORDER BY queued_at, email`;
 const PAUSE_SQL = "SELECT paused_until, reason FROM address_test_state WHERE paused_until > datetime('now')";
 

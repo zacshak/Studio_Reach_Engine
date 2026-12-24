@@ -124,8 +124,8 @@ exactly what is shown, after a second click. The picked item is followed by its 
 never puts another one under your click; when it leaves the list the next one opens.
 
 **New** has its own lists: **Pending**, **Passed**, **Flagged** (Steam games), **Campaign leads**
-(not accepted yet; shown while there are any), **Testing the address** (the email check or a test
-mail is not finished) and **Not worth mailing** (campaign leads in New or Accepted whose research
+(not accepted yet; shown while there are any), **Testing the address** (only while the email check
+or a test mail is running) and **Not worth mailing** (campaign leads in New or Accepted whose research
 said `do_not_send`, each with the reason: **Reject**, **Reject all**, or **Mail them anyway**,
 which clears the verdict and goes on with the lead). The New count leaves the last one out.
 
@@ -355,14 +355,12 @@ Without a `bounce-probe` row nothing is tested and catch-all counts as `valid` a
 |---|---|---|
 | `queued`, `sending`, `waiting` | not sent yet, being sent, sent under 5 minutes ago | waits in `Verifying` |
 | `ok` | no bounce after 5 minutes (still watched for 5 days) | goes on |
-| `delayed` | Gmail reports it is still trying (usually after a day) | held: its mail is not sent |
 | `blocked` | refused as spam or by policy: not proof of a dead address | not accepted, reason shown; held if already accepted |
-| `bounced` | dead address, or a server that stayed unreachable for about 3 days | campaign lead `Bounced`; game back to no-email |
+| `bounced` | dead address, or Gmail reports it could not deliver yet and is still trying (counted as a bounce at once) | campaign lead `Bounced`; game back to no-email |
 
 `reply-watch.yml` reads the test mailbox (inbox and Spam) every 10 minutes. A late bounce takes the
 lead out of `Accepted`, `Drafted` or `Scheduled`; a mail already sent only gets its campaign lead
-marked `Bounced` (unless the studio answered). `delayed` returns to `ok` 5 days after sending if no
-bounce came. Nothing is sent to an address whose test is in any state but `ok`
+marked `Bounced` (unless the studio answered). Nothing is sent to an address whose test is in any state but `ok`
 (`pipeline.address_hold`). Every step is kept in `address_test_log` and shown under **Test mail
 history** on the lead, with any answer the studio gave. When a result leaves work and no verify run
 is active, the same job starts `verify.yml`.

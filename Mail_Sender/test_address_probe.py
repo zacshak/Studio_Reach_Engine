@@ -201,21 +201,25 @@ class LateBounces(ProbeCase):
         self.check(6)
         self.assertEqual(self.state(address), "ok")
 
-    def test_a_delay_notice_holds_the_mail_and_silence_until_day_five_frees_it(self):
+    def test_a_delay_notice_is_a_bounce_at_once(self):
         self.scheduled(1, "a@x.co")
         self.landed()
         self.assertIsNone(pipeline.address_hold("a@x.co"))
         self.box.inbox.append(notice("a@x.co", "delayed", "4.4.1", "server did not accept"))
         self.check(60 * 25)
-        self.assertEqual(self.state("a@x.co"), "delayed")
-        self.assertIn("still trying", pipeline.address_hold("A@x.co"))
-        self.assertEqual(self.row(1, "mail_status"), ("Scheduled",))     # held, not moved
-        stats = campaign.send(dry_run=True, mailer=type("M", (), {"load_accounts": staticmethod(lambda record: ([1], [1]))}))
-        self.assertEqual((stats["sent"], stats["deferred"]), (0, 1))
-        self.check(60 * 24 * 4)
-        self.assertEqual(self.state("a@x.co"), "ok")
-        self.assertIsNone(pipeline.address_hold("a@x.co"))
-        self.assertEqual(self.events("a@x.co")[-2:], ["delayed", "cleared"])
+        self.assertEqual(self.state("a@x.co"), "bounced")
+        status, issue = self.row(1, "mail_status, email_issue")
+        self.assertEqual(status, "Bounced")
+        self.assertIn("not delivered", issue)
+        self.assertEqual(probe.verdict(probe.get("a@x.co"))[0], "invalid")
+        self.check(60 * 24 * 4)                                         # silence never brings it back
+        self.assertEqual(self.state("a@x.co"), "bounced")
+
+    def test_a_delay_worded_as_policy_is_still_a_bounce(self):
+        self.landed()
+        self.box.inbox.append(notice("a@x.co", "delayed", "4.7.1", "blocked by policy, try later"))
+        self.check(60)
+        self.assertEqual(self.state("a@x.co"), "bounced")
 
     def test_the_bounce_after_three_days_takes_every_unsent_lead_out(self):
         self.scheduled(1, "a@x.co")
@@ -225,10 +229,8 @@ class LateBounces(ProbeCase):
         self.game(11, "other-a@x.co", "Drafted")
         self.game(12, "a@x.co", "Sent")
         self.landed()
-        self.box.inbox.append(notice("a@x.co", "delayed", "4.4.1", "server did not accept"))
-        self.check(60 * 25)
         self.box.inbox.append(notice("a@x.co", "failed", "4.4.1", "server did not accept", key="<n2@g>"))
-        self.check(60 * 48)
+        self.check(60 * 73)
         self.assertEqual(self.state("a@x.co"), "bounced")
         status, issue = self.row(1, "mail_status, email_issue")
         self.assertEqual(status, "Bounced")
@@ -253,11 +255,9 @@ class LateBounces(ProbeCase):
         self.check(1)
         self.assertEqual(self.row(1, "mail_status"), ("Sent",))
 
-    def test_an_answer_is_kept_and_ends_a_hold(self):
+    def test_an_answer_is_kept(self):
         self.landed()
         mid = self.box.mails[0]["Message-ID"]
-        self.box.inbox.append(notice("a@x.co", "delayed", "4.4.1", "x"))
-        self.check(60)
         self.box.inbox.append(f"From: Bo <bo@x.co>\nMessage-ID: <r@x>\nIn-Reply-To: {mid}\nSubject: Re: quick question\n\nYes it is".encode())
         self.check(60)
         test = probe.get("a@x.co")

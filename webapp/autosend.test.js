@@ -35,7 +35,7 @@ const env = { GH_REPO: 'o/r', GH_PAT: 't' };
 test('a game on hold for a test mail does not start a run; it does once the test is ok', async () => {
   const { db, sql } = fixture();
   db.exec("INSERT INTO scrape_tracker(appid, Mail_status, emails) VALUES (1,'Scheduled','Hi@X.co, other@x.co')");
-  db.exec("INSERT INTO address_tests(email, status) VALUES ('hi@x.co','delayed')");
+  db.exec("INSERT INTO address_tests(email, status) VALUES ('hi@x.co','blocked')");
   const { calls, fetcher } = github();
   assert.equal(await autoSend(env, sql, { now: ON_TEN, fetcher }), 'nothing approved');
   db.exec("UPDATE address_tests SET status='ok'");
