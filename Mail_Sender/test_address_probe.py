@@ -106,18 +106,18 @@ class ProbeCase(CampaignCase):
 
 class LeadFlow(ProbeCase):
     def test_a_catch_all_lead_waits_for_the_test_mail_and_is_accepted_without_a_bounce(self):
-        self.lead(1, [("hi@x.co", "Company"), ("jobs@x.co", "Careers"), ("press@x.co", "Press")], "Verifying")
+        self.lead(1, [("jobs@x.co", "Careers"), ("hi@x.co", "Company"), ("press@x.co", "Press")], "Verifying")
         everything = {e: CATCH_ALL for e in ("hi@x.co", "jobs@x.co", "press@x.co")}
         self.assertEqual(self.verify(everything)["testing"], 1)
         self.assertEqual(self.send(), 1)
         # To and Cc share one mail; the address we would not use is left alone
-        self.assertEqual([m["To"] for m in self.box.mails], ["hi@x.co, jobs@x.co"])
+        self.assertEqual([(m["To"], m["Cc"]) for m in self.box.mails], [("jobs@x.co", "hi@x.co")])
         self.check(4)
         self.assertEqual(self.verify(everything)["testing"], 1)
         self.check(2)
         self.assertEqual(self.state("hi@x.co"), "ok")
         self.assertEqual(self.verify(everything)["accepted"], 1)
-        self.assertEqual(self.row(1, "mail_status, to_email, cc_email"), ("Accepted", "hi@x.co", "jobs@x.co"))
+        self.assertEqual(self.row(1, "mail_status, to_email, cc_email"), ("Accepted", "jobs@x.co", "hi@x.co"))
         self.assertEqual(self.events("hi@x.co"), ["queued", "sending", "sent", "passed"])
         self.assertEqual(self.send(), 0)
 

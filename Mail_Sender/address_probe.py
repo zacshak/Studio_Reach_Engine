@@ -98,7 +98,7 @@ def _rows(where, *args):
     pipeline._ensure()
     with closing(pipeline._ro()) as conn:
         return [dict(zip(FIELDS, r)) for r in conn.execute(
-            f"SELECT {', '.join(FIELDS)} FROM address_tests WHERE {where} ORDER BY queued_at, email", args).fetchall()]
+            f"SELECT {', '.join(FIELDS)} FROM address_tests WHERE {where} ORDER BY queued_at, rowid", args).fetchall()]
 
 
 def get(address):
@@ -231,7 +231,8 @@ def _reply_text(code, reply):
 
 
 def send_queued(user, password, *, connect=_smtp, sleep=time.sleep, deadline=float("inf")):
-    """Send every queued test mail. Addresses of one lead share one mail. Returns how many."""
+    """Send every queued test mail. A lead gets one mail, addressed like the real one: its To
+    (queued first) in To, its Cc in Cc. Returns how many mails were sent."""
     groups = {}
     for row in _rows("status='queued'"):
         if _wanted(row["batch"]):
@@ -261,7 +262,9 @@ def send_queued(user, password, *, connect=_smtp, sleep=time.sleep, deadline=flo
                 pause(10, f"cannot reach Gmail: {exc}")
                 break
             message = EmailMessage()
-            message["From"], message["To"], message["Subject"] = user, ", ".join(addresses), SUBJECT
+            message["From"], message["To"], message["Subject"] = user, addresses[0], SUBJECT
+            if addresses[1:]:
+                message["Cc"] = ", ".join(addresses[1:])
             message["Date"], message["Message-ID"] = formatdate(), make_msgid(domain=user.split("@")[1])
             message.set_content(BODY)
             for address in addresses:       # recorded first: a crash must never cause a second mail
