@@ -34,7 +34,7 @@ function page() {
   const shown = () => [...(elements.get('#replyRows')?.innerHTML || elements.get('#view').innerHTML).matchAll(/class="game">([^<]*)</g)].map(m => m[1]);
   return { run, elements, shown, view: () => elements.get('#view').innerHTML, count: () => elements.get('#replyCount').textContent };
 }
-const open = async () => { const p = page(); await p.run('load()'); p.run("openTab('replies')"); await tick(); return p; };
+const open = async () => { const p = page(); await p.run('load()'); p.run("replyShow = 'all'; openTab('replies')"); await tick(); return p; };
 
 test('the list starts unfiltered with a search box in the bar', async () => {
   const p = await open();

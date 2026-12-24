@@ -2,8 +2,11 @@
 <!-- SRE review app — the whole frontend. Vanilla JS, no build step.
      Cards advance only after confirmed writes. Queue refresh runs without
      clearing already-loaded media; explicit Refresh reloads all manifests.
-     Views: Home (counts) · Pending · Passed · Flagged · Accepted · Mail.
-     Keyboard: ←/→ navigate · A = accept/pass/approve · F = flag · R = reject/delete. -->
+     Tabs: Home · New (Pending, Passed, Flagged, Testing the address, Not worth mailing) ·
+     Accepted · Drafts · Scheduled · Replies · Campaigns. Each list tab shows Steam games and
+     campaign leads together: the list on the left, the picked one on the right.
+     Keyboard: arrow keys move through the list. On a Steam game: A = accept/pass/schedule,
+     F = flag, R = reject/delete. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -12,101 +15,136 @@
 <meta name="description" content="Review game studios and outreach drafts in Studio Reach Engine.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='26' font-size='26'%3E🎮%3C/text%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --bg: #0e1117; --pane: #141923; --line: #252c3a; --text: #e8eaee; --dim: #98a2b3;
+          --blue: #79adff; --sel: #1c2739; --okc: #4ade9b; --warnc: #f5cf6b; --badc: #ff9b9b; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #0e1117; color: #e6e6e6;
-         font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
-  header { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap;
-           padding: .6rem 1rem; border-bottom: 1px solid #262b36;
-           position: sticky; top: 0; background: #0e1117; z-index: 2; }
-  header h1 { font-size: 1rem; margin: 0 1rem 0 0; color: #9aa4b2; font-weight: 600; }
-  .tab { background: none; border: 1px solid #262b36; color: #9aa4b2; padding: .35rem .8rem;
-         border-radius: 999px; cursor: pointer; font-size: .9rem; }
-  @media (max-width: 480px) {
-    header { flex-wrap: nowrap; overflow-x: auto; padding: .4rem .6rem; gap: .3rem; }
-    header h1 { display: none; }
-    .tab { padding: .3rem .55rem; font-size: .8rem; flex: none; white-space: nowrap; }
-  }
-  .tab.on { background: #1b2330; color: #fff; border-color: #3b82f6; }
-  .tab b { color: #79adff; }
-  main { max-width: 860px; margin: 0 auto; padding: 1rem; padding-bottom: 5.5rem; }
-  .banner { background: #7f1d1d; color: #fecaca; padding: .5rem .8rem; border-radius: 8px;
-            margin-bottom: .8rem; display: flex; justify-content: space-between; align-items: center; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", sans-serif;
+         display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  button, select, input, textarea { font: inherit; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  header { display: flex; gap: 4px; padding: 0 14px; border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; }
+  .tab, .refresh { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--dim);
+         padding: 14px 12px 12px; white-space: nowrap; cursor: pointer; }
+  .tab b { color: var(--text); font-weight: 600; margin-left: 5px; font-variant-numeric: tabular-nums; }
+  .tab b:empty { display: none; }
+  .tab.on { color: var(--text); border-color: var(--blue); }
+  .tab:hover, .refresh:hover { color: var(--text); }
+  .tab.gap { margin-left: auto; }
+  main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #view.page { display: block; overflow: auto; padding: 26px 20px 60px; }
+  #view.page > * { max-width: 1080px; margin-left: auto; margin-right: auto; }
+  #view.page.wide > * { max-width: 1500px; }
+  #view.page > .cbar { margin-bottom: .6rem; }
+  .banner { background: #5b1d1d; color: #fecaca; padding: .5rem 20px; flex: none; display: flex; gap: 1rem; justify-content: space-between; align-items: center; }
   .banner[hidden] { display: none; }   /* display:flex above beats the hidden attr without this */
-  .banner button { background: #fecaca; border: 0; border-radius: 6px; padding: .2rem .6rem; cursor: pointer; }
-  .empty { text-align: center; color: #9aa4b2; padding: 4rem 0; }
-  a { color: #79adff; text-decoration: underline; }
-  .card h2 { margin: .2rem 0 .1rem; font-size: 1.3rem; }
-  .meta { color: #9aa4b2; font-size: .85rem; margin-bottom: .5rem; }
-  .desc { margin: .5rem 0 .8rem; white-space: pre-wrap; }
-  .hero { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 10px; background: #161b26;
-          object-fit: contain; display: block; }
-  .thumbs { display: flex; gap: .4rem; margin-top: .4rem; overflow-x: auto; }
-  .thumbs img { width: 92px; height: 52px; object-fit: cover; border-radius: 6px; cursor: pointer; opacity: .75; }
-  .thumbs img.on { opacity: 1; outline: 2px solid #3b82f6; }
-  .mail { background: #161b26; border: 1px solid #262b36; border-radius: 10px;
-          padding: .8rem; margin: .8rem 0; white-space: pre-wrap; font-size: .92rem; }
-  .mail .to { color: #34d399; font-size: .85rem; margin-bottom: .5rem; }
-  /* Previous / next float over the page at a fixed spot (screen edges, vertically centred;
-     just outside the card column on wide screens), so they never scroll out of reach. */
-  .nav button { position: fixed; top: 50%; transform: translateY(-50%); z-index: 4;
-                width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
-                background: #1b2330d9; color: #e6e6e6; border: 1px solid #3b4252;
-                font-size: 1.4rem; line-height: 1; box-shadow: 0 4px 16px #0009;
-                -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
-  .nav button:hover { background: #26324ad9; border-color: #3b82f6; }
-  .nav button.prev { left: max(.4rem, calc(50vw - 430px - 4rem)); }
-  .nav button.next { right: max(.4rem, calc(50vw - 430px - 4rem)); }
-  .nav span { position: fixed; left: 50%; transform: translateX(-50%); z-index: 4;
-              bottom: calc(4.4rem + env(safe-area-inset-bottom)); color: #c9d1dc; font-size: .8rem;
-              background: #1b2330e6; border: 1px solid #262b36; border-radius: 999px; padding: .15rem .7rem; }
-  /* PC: one floating group "← 1 / 761 →" just above the action bar. Phones keep the edge arrows. */
-  @media (min-width: 701px) {
-    .nav { position: fixed; left: 50%; transform: translateX(-50%); z-index: 4;
-           bottom: calc(4.2rem + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: .6rem; }
-    .nav button, .nav button.prev, .nav button.next, .nav span {
-           position: static; transform: none; left: auto; right: auto; top: auto; bottom: auto; }
-    .nav button { width: 44px; height: 44px; font-size: 1.2rem; }
-    .nav span { font-size: .85rem; padding: .3rem .8rem; }
-  }
-  .tab { min-height: 44px; }
-  .refresh { min-width: 44px; min-height: 44px; background: #1b2330; color: #e6e6e6; border: 1px solid #52525b; border-radius: 8px; cursor: pointer; }
-  #activity { position: fixed; top: 4rem; right: 1rem; z-index: 3; background: #1b2330; color: #e6e6e6; padding: .4rem .7rem; border-radius: 6px; pointer-events: none; }
-  #activity:empty { display: none; }
-  .actions { display: flex; gap: .6rem; position: fixed; left: 0; right: 0; bottom: 0;
-             max-width: 860px; margin: 0 auto; padding: .6rem 1rem calc(.6rem + env(safe-area-inset-bottom));
-             background: #0e1117; border-top: 1px solid #262b36; z-index: 2; }
-  .actions button { flex: 1; padding: .7rem; border: 0; border-radius: 10px;
-                    font-size: 1rem; cursor: pointer; font-weight: 600; }
-  .ok  { background: #14532d; color: #bbf7d0; }
-  .bad { background: #7f1d1d; color: #fecaca; }
-  .bulk { display: flex; gap: .6rem; margin-top: .8rem; }
-  .bulk button { flex: 1; padding: .5rem; border-radius: 8px; border: 1px solid #262b36;
-                 background: #161b26; color: #9aa4b2; cursor: pointer; }
-  .bulk button.armed { background: #7f1d1d; color: #fecaca; border-color: #ef4444; }
-  .bulk.top { margin: 0 0 .8rem; }
-  .sortpick { display: flex; align-items: center; gap: .35rem; color: #9aa4b2; font-size: .85rem; white-space: nowrap; }
-  .sortpick select { padding: .45rem .4rem; border-radius: 8px; border: 1px solid #262b36; background: #161b26;
-                     color: #e6e6e6; font: inherit; }
-  .home { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem; }
-  .tile { background: #161b26; border: 1px solid #262b36; border-radius: 10px; padding: .8rem;
-          color: #e6e6e6; text-align: left; font: inherit; }
-  button.tile { cursor: pointer; }
-  button.tile:hover { border-color: #3b82f6; }
-  .tile b { display: block; font-size: 1.6rem; color: #fff; }
-  .tile span { color: #9aa4b2; font-size: .85rem; }
-  .home h2 { grid-column: 1 / -1; font-size: .9rem; color: #9aa4b2; margin: .6rem 0 0; font-weight: 600; }
-  .badge { display: inline-block; background: #3f1d1d; color: #fecaca; border-radius: 999px;
-           padding: .05rem .5rem; font-size: .8rem; margin-left: .3rem; }
-  #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 5.5rem; z-index: 4;
-           background: #7f1d1d; color: #fecaca; padding: .6rem 1rem; border-radius: 10px;
-           max-width: min(92vw, 640px); box-shadow: 0 6px 24px #0008; }
-  #toast.info { background: #14532d; color: #bbf7d0; }
-  #toast:empty { display: none; }
-  .shotsall img { width: 100%; border-radius: 10px; margin-top: .4rem; display: block; }
+  .banner button { background: #fecaca; color: #111; border: 0; border-radius: 6px; padding: .2rem .6rem; cursor: pointer; }
+  .empty { text-align: center; color: var(--dim); padding: 70px 20px; }
+  a { color: var(--blue); text-decoration: underline; }
+  .meta { color: var(--dim); font-size: .87rem; margin-bottom: .5rem; }
+  .dim { color: var(--dim); } .good { color: var(--okc); } .warnc { color: var(--warnc); } .badc { color: var(--badc); }
+  /* the bar above a list: which part of it, search, sort, and the button that acts on all of it */
+  .bar { display: flex; gap: 10px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; flex: none; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; max-width: 100%; }
+  .seg button { background: none; border: 0; padding: 6px 13px; color: var(--dim); white-space: nowrap; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: var(--sel); color: var(--text); }
+  .bar input[type=search] { background: var(--pane); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 11px; width: 220px; }
+  .bar .end { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { background: var(--pane); color: var(--text); border: 1px solid #344056; border-radius: 8px; padding: 8px 15px; cursor: pointer; }
+  .bar .btn { padding: 6px 13px; }
+  .btn:hover:not(:disabled) { border-color: var(--blue); }
+  .btn.go { background: #1d5fd0; border-color: #1d5fd0; color: #fff; font-weight: 600; }
+  .btn.no { color: var(--badc); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .sortpick { display: flex; align-items: center; gap: .4rem; color: var(--dim); font-size: .9rem; white-space: nowrap; }
+  .sortpick select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--pane); color: var(--text); }
+  /* list on the left, the picked one on the right */
+  .split { flex: 1; min-height: 0; display: grid; grid-template-columns: 350px minmax(0, 1fr); }
+  .list { overflow: auto; border-right: 1px solid var(--line); }
+  .row { display: block; width: 100%; text-align: left; background: none; color: inherit; border: 0; border-bottom: 1px solid #1b212d; padding: 10px 20px; cursor: pointer; }
+  .row:hover { background: #131824; }
+  .row.on { background: var(--sel); }
+  .row .t { display: flex; gap: 8px; justify-content: space-between; }
+  .row .n { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .r { color: var(--dim); font-size: 13px; white-space: nowrap; }
+  .row .r.warnc { color: var(--warnc); }
+  .row .s { color: var(--dim); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.5em; }
+  .row .dot { color: var(--blue); }
+  .more { padding: 12px 20px; color: var(--dim); font-size: 13.5px; }
+  .det { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .scroll { flex: 1; min-height: 0; overflow: auto; padding: 22px 30px; }
+  .in { max-width: 740px; }
+  .det h2 { margin: 0; font-size: 22px; line-height: 1.25; text-wrap: balance; overflow-wrap: anywhere; }
+  .sub { color: var(--dim); margin: 3px 0 14px; }
+  .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 16px; margin: 0 0 16px; }
+  .facts dt { color: var(--dim); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  .det details { margin: 0 0 14px; }
+  .det summary, #view.page summary { cursor: pointer; color: var(--dim); }
+  .letter { background: var(--pane); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .letter b { display: block; margin-bottom: 10px; font-size: 16px; }
+  .acts { display: flex; gap: 9px; align-items: center; padding: 12px 30px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); flex: none; flex-wrap: wrap; }
+  .acts:empty { display: none; }
+  .back { display: none; }
+  .desc { margin: 0 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .shots { max-width: 560px; margin-bottom: 14px; }
+  .hero { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 10px; background: var(--pane); object-fit: contain; display: block; }
+  .thumbs { display: flex; gap: .4rem; margin-top: .5rem; overflow-x: auto; }
+  .thumbs img { width: 92px; height: 52px; object-fit: cover; border-radius: 6px; cursor: pointer; opacity: .75; flex: none; }
+  .thumbs img.on { opacity: 1; outline: 2px solid var(--blue); outline-offset: -2px; }
+  .shots .btn { margin-top: 10px; }
+  .shotsall img { width: 100%; height: auto; border-radius: 10px; margin-top: .4rem; display: block; }
+  .badge { display: inline-block; background: #3f1d1d; color: #fecaca; border-radius: 999px; padding: .05rem .5rem; font-size: .8rem; margin-left: .3rem; }
   .badge.warn { background: #3b2f0b; color: #fde68a; }
+  /* Home */
+  #view h2.sec { font-size: 17px; margin: 34px auto 10px; }
+  #view h2.sec:first-child { margin-top: 0; }
+  .todo { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .todo button { display: grid; grid-template-columns: 74px 1fr auto; gap: 14px; align-items: center; width: 100%; text-align: left; background: var(--pane); color: inherit; border: 0; padding: 14px 20px; cursor: pointer; }
+  .todo button + button { border-top: 1px solid var(--line); }
+  .todo button:hover { background: var(--sel); }
+  .todo b { font-size: 25px; font-variant-numeric: tabular-nums; }
+  .todo span span { display: block; color: var(--dim); font-size: 14px; }
+  .todo i { font-style: normal; color: var(--blue); }
+  .tw { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .tw table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  .tw th, .tw td { padding: 10px 14px; text-align: right; white-space: nowrap; }
+  .tw th { color: var(--dim); font-weight: 500; background: var(--pane); }
+  .tw th:first-child, .tw td:first-child { text-align: left; }
+  .tw tr + tr td { border-top: 1px solid var(--line); }
+  .tw tr.sum td { font-weight: 600; }
+  .link { background: none; border: 0; padding: 0; color: var(--blue); cursor: pointer; text-align: left; }
+  .link:hover { text-decoration: underline; }
+  .homebtns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  #activity { position: fixed; bottom: 16px; right: 16px; z-index: 3; background: #1b2330; color: var(--dim); font-size: 14px; padding: .35rem .7rem; border-radius: 6px; pointer-events: none; }
+  #activity:empty { display: none; }
+  #toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 5.5rem; z-index: 6; background: #7f1d1d; color: #fecaca;
+           padding: .6rem 1rem; border-radius: 8px; max-width: min(92vw, 640px); box-shadow: 0 6px 24px #0008; pointer-events: none; }
+  #toast.info { background: #e8eaee; color: #111; }
+  #toast:empty { display: none; }
+  @media (max-width: 760px) {
+    header { padding: 0 4px; }
+    .split { grid-template-columns: minmax(0, 1fr); }
+    .split .det { display: none; }
+    .split.open .list { display: none; }
+    .split.open .det { display: flex; }
+    .back { display: inline-block; margin-bottom: 12px; }
+    .list { border: 0; }
+    .scroll { padding: 16px; }
+    .acts { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+    .bar { padding: 10px 14px; }
+    .bar:has(~ .split.open), .replybar:has(+ .split.open) { display: none; }
+    #activity { bottom: 74px; }
+    #toast { bottom: 7rem; width: max-content; }
+    .bar input[type=search] { flex: 1 1 140px; width: auto; }
+    .row { padding: 10px 14px; }
+    .todo button { grid-template-columns: 54px 1fr; }
+    .todo i { display: none; }
+    #view.page { padding: 18px 14px 50px; }
+  }
   /* Campaign view: research leads table + a side panel with the lead's write-up */
-  main:has(#view.wide) { max-width: 1500px; }
   .cbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
   .cbar input, .cbar select { background: #161b26; color: #e6e6e6; border: 1px solid #262b36;
     border-radius: 8px; padding: .4rem .6rem; font: inherit; font-size: .88rem; }
@@ -135,7 +173,7 @@
     border-radius: 8px; padding: .4rem .7rem; cursor: pointer; font: inherit; font-size: .88rem; }
   .cbar button:hover:not(:disabled), .cstage button:hover:not(:disabled), .ccard .acts button:hover:not(:disabled), .ctable td button:hover:not(:disabled) { border-color: #3b82f6; }
   .cbar button:disabled, .cstage button:disabled, .ccard .acts button:disabled { opacity: .5; cursor: not-allowed; }
-  .cbar button.go, .cstage button.go, .ccard .acts button.go { background: #14532d; border-color: #166534; color: #bbf7d0; }
+  .cbar button.go, .cstage button.go, .ccard .acts button.go { background: #1d5fd0; border-color: #1d5fd0; color: #fff; }
   .chead { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .7rem; }
   .chead .cname { font-size: 1.05rem; color: #fff; }
   .chead .ctabs { display: flex; gap: .4rem; margin-left: auto; flex-wrap: wrap; }
@@ -167,7 +205,7 @@
   .cform .acts { display: flex; gap: .5rem; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
   .cform .acts .meta { margin: 0 auto 0 0; }
   .cform .acts button { background: #161b26; color: #e6e6e6; border: 1px solid #262b36; border-radius: 8px; padding: .45rem .9rem; cursor: pointer; font: inherit; font-size: .9rem; }
-  .cform .acts button.go { background: #14532d; border-color: #166534; color: #bbf7d0; }
+  .cform .acts button.go { background: #1d5fd0; border-color: #1d5fd0; color: #fff; }
   .cform .acts button:disabled { opacity: .5; cursor: not-allowed; }
   .note.warn { color: #fde68a; font-size: .86rem; margin: .5rem 0; }
   .pill.st-New { background: #262b36; color: #c9d1dc; }
@@ -177,19 +215,6 @@
   .pill.st-Sent, .pill.st-Replied { background: #064e3b; color: #a7f3d0; }
   .pill.st-Bounced, .pill.st-Rejected { background: #4a1d1d; color: #fecaca; }
   .pill.held { background: #4a2a06; color: #fde68a; white-space: nowrap; }
-  #kindbar { display: flex; gap: .4rem; margin-bottom: .7rem; }
-  #kindbar:empty { display: none; }
-  #kindbar button { background: none; border: 1px solid #262b36; color: #9aa4b2; padding: .3rem .8rem;
-    border-radius: 999px; cursor: pointer; font: inherit; font-size: .88rem; }
-  #kindbar button.on { background: #1b2330; color: #fff; border-color: #3b82f6; }
-  .ccard { background: #161b26; border: 1px solid #262b36; border-radius: 10px; padding: .8rem 1rem; margin-bottom: .7rem; }
-  .ccard h3 { margin: 0 0 .2rem; font-size: 1.05rem; }
-  .ccard h3 a { cursor: pointer; }
-  .ccard .to { color: #34d399; font-size: .85rem; margin: .3rem 0; overflow-wrap: anywhere; }
-  .ccard .note { color: #fde68a; font-size: .82rem; margin: .3rem 0; overflow-wrap: anywhere; }
-  .ccard .subj { font-weight: 600; margin-top: .5rem; }
-  .ccard .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; margin-top: .3rem; font-size: .92rem; }
-  .ccard .acts { display: flex; gap: .5rem; justify-content: flex-end; margin-top: .6rem; flex-wrap: wrap; }
   .cstage { border: 1px solid #262b36; border-radius: 10px; padding: .6rem .8rem; margin: .6rem 0 .2rem; background: #161b26; font-size: .9rem; }
   .cstage .acts { display: flex; gap: .5rem; margin-top: .5rem; flex-wrap: wrap; }
   #cpanel { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, 100vw); z-index: 5; background: #0e1117;
@@ -211,21 +236,17 @@
   .md table { border-collapse: collapse; width: 100%; font-size: .86rem; margin: .5rem 0; }
   .md th, .md td { border: 1px solid #262b36; padding: .35rem .5rem; text-align: left; vertical-align: top; }
   .md th { background: #161b26; color: #9aa4b2; }
-  /* Replies view: vertical list, then one reply with both mails */
-  .rsearch { display: block; width: 100%; box-sizing: border-box; margin: 0 0 .6rem; background: #161b26; color: #e6e6e6;
-    border: 1px solid #262b36; border-radius: 8px; padding: .55rem .75rem; font: inherit; }
-  .rsearch:focus { outline: none; border-color: #3b82f6; }
-  .rlist { display: flex; flex-direction: column; gap: .5rem; }
-  .ritem { display: block; width: 100%; text-align: left; background: #161b26; color: #c9d1dc;
-    border: 1px solid #262b36; border-radius: 10px; padding: .7rem .9rem; cursor: pointer; font: inherit; }
-  .ritem:hover { border-color: #3b82f6; }
-  .ritem .top { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-  .ritem .game { font-weight: 600; color: #e6e6e6; }
-  .ritem .when { margin-left: auto; color: #9aa4b2; font-size: .8rem; }
-  .ritem .snip { color: #9aa4b2; font-size: .85rem; margin-top: .3rem; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; }
-  .ritem.unread { border-left: 3px solid #3b82f6; }
-  .ritem.unread .game, .ritem.unread .snip { color: #fff; }
+  /* Replies: the conversations on the left, the open one on the right */
+  .ritem { padding: 10px 20px; }
+  .ritem .top { display: flex; gap: 8px; align-items: baseline; }
+  .ritem .game { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ritem .when { margin-left: auto; color: var(--dim); font-size: 13px; white-space: nowrap; }
+  .ritem .snip { color: var(--dim); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ritem .state { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+  @media (max-width: 760px) { .ritem { padding: 10px 14px; } }
+  .replybar { padding: 8px 20px; border-bottom: 1px solid var(--line); flex: none; }
+  .replybar .check { flex-wrap: nowrap; margin: 0; border: 0; padding: 0; background: none; }
+  .replybar .meta { margin: 0; }
   .pill { border-radius: 999px; padding: .05rem .55rem; font-size: .75rem; }
   .pill.unread { background: #1e3a8a; color: #bfdbfe; }
   .pill.read { background: #262b36; color: #c9d1dc; }
@@ -245,10 +266,7 @@
   .rmsg.mine { border-left: 3px solid #10b981; background: #131a1f; margin-left: 1.5rem; }
   .rmsg.theirs.unread { background: #18213a; }
   .rmsg .tag { font-size: .7rem; color: #9aa4b2; border: 1px solid #3b4252; border-radius: 999px; padding: 0 .45rem; }
-  .ritem .count { color: #9aa4b2; font-size: .8rem; }
   @media (max-width: 700px) { .rmsg.mine { margin-left: .6rem; } }
-  .markread { margin-left: auto; background: #1e3a8a; color: #dbeafe; border: 1px solid #3b82f6;
-    border-radius: 8px; padding: .35rem .8rem; cursor: pointer; font: inherit; font-size: .85rem; }
   details.ours > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; }
   details.ours > summary::-webkit-details-marker { display: none; }
   details.ours > summary h3 { margin: 0; }
@@ -269,13 +287,8 @@
   .check .stale { color: #9aa4b2; }
   @keyframes checkpulse { 50% { opacity: .25; } }
   @media (prefers-reduced-motion: reduce) { .check.running .dot { animation: none; } }
-  table.senders { width: 100%; border-collapse: collapse; margin: .4rem 0 1rem; font-size: .9rem; }
-  table.senders th, table.senders td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid #263042;
-    overflow-wrap: anywhere; }
-  table.senders th { color: #9aa4b2; font-weight: 600; font-size: .8rem; }
-  table.senders .num { text-align: right; white-space: nowrap; }
-  table.senders tfoot td { color: #9aa4b2; font-weight: 600; }
-  h2.senders-title { font-size: .9rem; color: #9aa4b2; font-weight: 600; margin: 1.2rem 0 0; }
+  .tw table.senders th, .tw table.senders td { text-align: left; }
+  .tw table.senders .num { text-align: right; }
   #verifyDialog { background: #1b2230; color: #e6e9ef; border: 1px solid #7f1d1d; border-radius: 12px;
                   max-width: min(92vw, 560px); padding: 1rem 1.2rem; }
   #verifyDialog::backdrop { background: #0009; }
@@ -288,25 +301,21 @@
 </style>
 </head>
 <body>
-<header>
-  <h1>SRE review</h1>
-  <button class="tab" data-tab="home">🏠 Home</button>
-  <button class="tab" data-tab="pending">⏳ Pending <b></b></button>
-  <button class="tab" data-tab="passed">✅ Passed <b></b></button>
-  <button class="tab" data-tab="flagged">🚩 Flagged <b></b></button>
-  <button class="tab" data-tab="accepted">📋 Accepted <b></b></button>
-  <button class="tab" data-tab="scheduled">📨 Scheduled <b></b></button>
-  <button class="tab" data-tab="replies">💬 Replies <b></b></button>
-  <button class="tab" data-tab="mail">📧 Mail <b></b></button>
-  <button class="tab" data-tab="campaign">🔎 Campaign <b></b></button>
-  <button class="refresh" onclick="load()" aria-label="Refresh dashboard">↻</button>
+<header aria-label="Tabs">
+  <button class="tab" data-tab="home">Home</button>
+  <button class="tab" data-tab="new">New<b></b></button>
+  <button class="tab" data-tab="accepted">Accepted<b></b></button>
+  <button class="tab" data-tab="mail">Drafts<b></b></button>
+  <button class="tab" data-tab="scheduled">Scheduled<b></b></button>
+  <button class="tab" data-tab="replies">Replies<b></b></button>
+  <button class="tab gap" data-tab="campaign">Campaigns</button>
+  <button class="refresh" onclick="refreshAll()" aria-label="Refresh dashboard" title="Refresh">↻</button>
 </header>
 <main>
   <div id="activity" role="status" aria-live="polite"></div>
   <div id="banner" class="banner" hidden>
     <span id="bannerText"></span><button id="retryWrites" onclick="retryFailed()">Retry</button>
   </div>
-  <div id="kindbar"></div>
   <div id="view"></div>
 </main>
 <aside id="cpanel" hidden aria-label="Lead details">
@@ -351,7 +360,7 @@ function persistWrites() { localStorage.setItem('sre_pending_writes', JSON.strin
 function showBanner() {
   const unresolved = failed.filter(item => !pendingCards.has(item[1].appid));
   $("#activity").textContent = pendingCards.size ? `Saving ${pendingCards.size} action(s)…` : writeBusy ? 'Saving…'
-    : verifyWatch.size ? `Verifying email of ${verifyWatch.size} game(s)… (about a minute, or 10 when a test mail is needed)` : '';
+    : verifyWatch.size ? `Checking the email of ${verifyWatch.size} game${verifyWatch.size === 1 ? '' : 's'}` : '';
   $("#banner").hidden = unresolved.length === 0 && !actionNotice;
   $("#retryWrites").hidden = unresolved.length === 0;
   $("#bannerText").textContent = [actionNotice, unresolved.length ? `${unresolved.length} unconfirmed action(s). ${unresolved.at(-1)[2] || 'Retry to confirm the saved action.'}` : ''].filter(Boolean).join(' ');
@@ -418,8 +427,7 @@ async function retryFailed() {
 // ---- state ----
 let S = null;                          // /api/state payload
 let tab = "home";
-const VIEWS = ["pending", "passed", "flagged", "accepted", "scheduled", "mail"];
-const idx = { pending: 0, passed: 0, flagged: 0, accepted: 0, scheduled: 0, mail: 0 };
+const idx = {};                        // list tab -> place of the picked item in it
 let noMail = new Set();                // not-yet-accepted games without an email
 const manifests = new Map();           // folder -> manifest (or null while loading)
 const manifestTokens = new Map();
@@ -448,7 +456,7 @@ for (const view of SORT_VIEWS) {
 const REPLY_SORTS = [["received", "Date received"], ["state", "State"], ["pitched", "Date pitched"], ["review", "To review first"]];
 let replySort = "received";
 try { const saved = localStorage.getItem("sre_replies_sort"); if (REPLY_SORTS.some(([k]) => k === saved)) replySort = saved; } catch {}
-const sortSelect = (sorts, current, onchange) => `<label class="sortpick">⇅ Sort <select onchange="${onchange}">${
+const sortSelect = (sorts, current, onchange) => `<label class="sortpick">Sort <select onchange="${onchange}">${
   sorts.map(([k, label]) => `<option value="${k}"${k === current ? " selected" : ""}>${label}</option>`).join("")}</select></label>`;
 // Every time on the dashboard is shown in IST (Asia/Kolkata). Database times without a zone
 // (SQLite CURRENT_TIMESTAMP) are UTC.
@@ -506,7 +514,7 @@ function setSort(view, key) {
   if (!LIST_SORTS.some(([k]) => k === key)) return;
   listSort[view] = key;
   try { localStorage.setItem(`sre_${view}_sort`, key); } catch {}
-  Q = queues(); idx[view] = 0; shot = 0; showAll = false; renderedHTML = null; render();
+  Q = queues(); idx[view] = 0; delete picked[view]; shot = 0; showAll = false; renderedHTML = null; render();
 }
 // unknown values (no release date, no studio count) always go last
 const desc = (a, b) => (a == null) - (b == null) || (a == null ? 0 : b - a);
@@ -520,9 +528,10 @@ function sortedList(view, ids) {
 }
 
 // A game whose media was purged after an earlier send (it bounced) has no folder; it
-// still shows, so a new email can be researched and the game accepted again.
+// still shows, so a new email can be researched and the game accepted again. A new game shows
+// by name before its screenshots are loaded.
 const mk = (ids) => ids.map((a) => ({ appid: a, folder: S.index[String(a)] }))
-                       .filter((c) => (c.folder || S.issues?.[c.appid]) && !pendingCards.has(c.appid))
+                       .filter((c) => (c.folder || S.issues?.[c.appid] || S.names?.[c.appid]) && !pendingCards.has(c.appid))
                        .sort((x, y) => sortName(x) < sortName(y) ? -1 : 1);
 function queues() {
   return {
@@ -532,9 +541,10 @@ function queues() {
     accepted: sortedList("accepted", (S.accepted || []).map((m) => m.appid)),
     scheduled: sortedList("scheduled", (S.scheduledGames || []).map((m) => m.appid)),
     mail: mk(S.mail.map((m) => m.appid)),
+    testing: mk(S.verifying || []),
   };
 }
-const sortName = c => (c.folder || S.issues?.[c.appid]?.game || String(c.appid)).toLowerCase();
+const sortName = c => (c.folder || S.names?.[c.appid] || S.issues?.[c.appid]?.game || String(c.appid)).toLowerCase();
 let Q = null;
 const emailsOf = (appid) => ([...S.mail, ...(S.accepted || []), ...(S.scheduledGames || [])].find((m) => m.appid === appid) || {}).emails || "";
 
@@ -594,7 +604,7 @@ async function manifest(folder) {
       if (generation !== mediaGeneration || manifestTokens.get(folder) !== token) return null;
       manifests.set(folder, { missing: true, error: e.message });
     }
-    if (Q?.[tab]?.[idx[tab]]?.folder === folder) render();
+    if (Q?.[tab] && pickedCard()?.folder === folder) render();
   }
   return manifests.get(folder);
 }
@@ -633,8 +643,8 @@ async function preloadNeighbor(folder) {
 const fired = {};
 function ghaBtn(label, wf) {
   return fired[wf]
-    ? `<button disabled data-unavailable>✓ ${label} — started</button>`
-    : `<button ${writeBusy || pendingCards.size || failed.length ? 'disabled' : ''} onclick="fireGha('${wf}')">${label}</button>`;
+    ? `<button class="btn" disabled data-unavailable>${label}: started</button>`
+    : `<button class="btn" ${writeBusy || pendingCards.size || failed.length ? 'disabled' : ''} onclick="fireGha('${wf}')">${label}</button>`;
 }
 async function fireGha(wf) {
   if (writeBusy || bulkBusy || pendingCards.size || failed.length) return;
@@ -642,146 +652,350 @@ async function fireGha(wf) {
   render();
 }
 
+// Repaints the page only when its HTML changed, and then keeps the scroll position of the list
+// and of the picked item (data-keep names what each one shows) and the cursor in a search box.
 function paint(view, html) {
-  if (renderedHTML !== html) { view.innerHTML = html; renderedHTML = html; }
+  if (renderedHTML === html) return;
+  const box = document.activeElement, typing = box?.id && /^(INPUT|TEXTAREA|SELECT)$/.test(box.tagName) ? box.id : null;
+  const caret = typing ? box.selectionStart : null, inList = !!box?.closest?.(".list");
+  const kept = [...view.querySelectorAll("[data-keep]")].map((el) => [el.dataset.keep, el.scrollTop]);
+  view.innerHTML = html; renderedHTML = html;
+  for (const el of view.querySelectorAll("[data-keep]")) { const was = kept.find(([k]) => k === el.dataset.keep); if (was) el.scrollTop = was[1]; }
+  if (typing) {
+    const again = $(`#${typing}`);
+    if (again && document.activeElement !== again) { again.focus?.(); if (caret != null) again.setSelectionRange?.(caret, caret); }
+  } else if (inList) view.querySelector?.(".list .on")?.focus?.({ preventScroll: true });
 }
 function render() {
   if (!Q) return;
   document.querySelectorAll(".tab").forEach((b) => {
-    const t = b.dataset.tab;
-    b.classList.toggle("on", t === tab);
+    b.classList.toggle("on", b.dataset.tab === navOf(tab));
     const count = b.querySelector("b");
-    // Replies tab: unread replies only, so a new reply stands out. Campaign tab: leads still in
-    // New (not picked up yet), so the number drops as leads are accepted and rises on import.
-    if (count) count.textContent = t === "campaign" ? (C ? C.filter((x) => campStage(x) === "New" && CAMPS.find((c) => c.strategy === x.strategy)?.status !== "Completed").length : "") : t === "replies" ? (R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "")) : Q[t].length + campStageLeads(t).length;
+    if (count) count.textContent = navCount(b.dataset.tab);
   });
   const view = $("#view");
-  view.className = tab === "campaign" ? "wide" : "";
-  if (tab !== "campaign" && !campMode() && campOpen) closeCamp();
-  paintKindBar();
-  if (tab === "campaign") { renderCampaign(view); return; }
-  if (campMode()) { renderCampStage(view); return; }
-  if (tab === "home") { renderHome(view); return; }
-  if (tab === "replies") { renderReplies(view); return; }
-  const list = Q[tab];
-  const gha = (tab === "mail" || tab === "scheduled") && S.scheduled ? ghaBtn("📨 Send scheduled mails", "send") : "";
-  if (!list.length) {
-    paint(view, (gha ? `<div class="bulk top">${gha}</div>` : "") +
-                     `<div class="empty">${pendingCards.size ? 'Review actions are still saving…' : 'Nothing to review 🎉'}</div>`);
-    return;
-  }
-
-  idx[tab] = Math.min(idx[tab], list.length - 1);
-  const i = idx[tab];
-  const card = list[i];
-  const issue = S.issues?.[card.appid];
-  const m = card.folder ? manifests.get(card.folder) : { name: issue?.game || String(card.appid), images: [], meta: '',
-    desc: 'Screenshots were removed after the earlier send. Accepting rebuilds them from Steam.' };
-  if (m === undefined) manifest(card.folder);     // kick off fetch; rerenders when done
-  prefetch(list, i);
-
-  const name = (m && m.name) || (card.folder || '').split("_").slice(0, -1).join("_") || card.appid;
-  let imgs = (m && m.images) || [];
-  // sprite sheet first — same preference as the Streamlit card
-  imgs = [...imgs].sort((a, b) => b.includes("SpriteSheet") - a.includes("SpriteSheet"));
-  shot = Math.min(shot, Math.max(imgs.length - 1, 0));
-  const img = imgs.length
-    ? imageTag(card.folder, imgs[shot], 'class="hero" fetchpriority="high"')
-    : m?.missing ? `<div class="empty">${escapeHtml(m.error || 'Media unavailable')}<br><button onclick="retryMedia()">Retry images</button></div>` : `<div class="hero"></div>`;
-  const thumbs = imgs.length > 1
-    ? `<div class="thumbs">${imgs.map((f, k) =>
-        imageTag(card.folder, f, `loading="lazy" data-thumb class="${k === shot ? "on" : ""}" onclick="shot=${k};render()"`)).join("")}</div>` : "";
-  // "All N screenshots" toggle from the Streamlit card — stacks every image full-width
-  const shotsCtl = imgs.length > 1
-    ? `<div class="bulk"><button onclick="showAll=!showAll;render()">${
-        showAll ? "🖼 Hide screenshots" : `🖼 All ${imgs.length} screenshots`}</button></div>` : "";
-  const allShots = showAll
-    ? `<div class="shotsall">${imgs.map((f) =>
-        imageTag(card.folder, f, 'loading="lazy"')).join("")}</div>` : "";
-  const mail = tab === "mail"
-    ? `<div class="mail"><div class="to">To: ${escapeHtml(emailsOf(card.appid) || "(no recipient!)")}</div>${
-        (m && m.mail) ? escapeHtml(m.mail) : "<i>(not drafted yet)</i>"}</div>`
-    : tab === "accepted" ? `<div class="mail"><div class="to">To: ${escapeHtml(emailsOf(card.appid) || "(no recipient!)")}</div><i>Verified. Waiting to be drafted.</i></div>`
-    : tab === "scheduled" ? `<div class="mail"><div class="to">To: ${escapeHtml(emailsOf(card.appid) || "(no recipient!)")} · scheduled, goes out with the next send run</div>${
-        (m && m.mail) ? escapeHtml(m.mail) : "<i>(draft not found)</i>"}</div>` : "";
-
-  // [label, action, class] per view: left = secondary, right = primary
-  const B = {
-    pending: [["❌ Reject", "reject", "bad"], ["✅ Accept", "triage_pass", "ok"]],
-    passed: [["🚩 Flag", "flag", "bad"], ["✅ Accept", "accept", "ok"]],
-    flagged: [["🗑 Delete", "reject", "bad"], ["✅ Pass", "pass", "ok"]],
-    accepted: [["🗑 Delete", "reject", "bad"]],
-    scheduled: [["🗑 Delete", "reject", "bad"]],
-    mail: [["❌ Reject", "reject", "bad"], ["✅ Approve", "approve", "ok"]],
-  }[tab];
-  const withEmail = Q.passed.filter(c => !noMail.has(c.appid)).length;
-  const bulkBar = bulkBusy ? `<button disabled>${escapeHtml(bulkLabel)}… ${bulkDone} / ${bulkTotal}</button>`
-    : tab === "flagged" ? (armed === "deleteAll"
-      ? `<button class="armed" onclick="deleteAll()">⚠️ Tap again to delete all ${list.length} — can't be undone</button>
-         <button onclick="armed=null;render()">Cancel</button>`
-      : `<button onclick="deleteAll()">🗑 Delete all (${list.length})</button>`)
-    : tab === "passed" ? (armed === "acceptAll"
-      ? `<button class="armed" onclick="acceptAll()">Tap again to accept ${withEmail} game(s) with an email</button>
-         <button onclick="armed=null;render()">Cancel</button>`
-      : `<button ${withEmail ? '' : 'disabled data-unavailable'} onclick="acceptAll()">✅ Accept all (${withEmail} with email)</button>`)
-    : tab === "mail" ? `<button onclick="approveAll()">✅ Approve all (${list.length})</button>`
-    : "";
-  const sorter = SORT_VIEWS.includes(tab) ? sortSelect(LIST_SORTS, listSort[tab], `setSort('${tab}', this.value)`) : "";
-  const bulk = sorter + bulkBar + gha;
-  const review = S.triageReviews?.[card.appid];
-
-  // bulk/GHA controls render ABOVE the card — that's where the Streamlit app kept them
-  paint(view, `
-    ${bulk ? `<div class="bulk top">${bulk}</div>` : ""}
-    <div class="card">
-      <h2>${escapeHtml(String(name))}</h2>
-      <div class="meta">${metaHtml(card.appid, m)} · 📅 ${escapeHtml(S.releases?.[card.appid] || 'No release date')} ·
-        <a href="https://store.steampowered.com/app/${card.appid}/" target="_blank" rel="noopener">Steam page 🔗</a>${
-        SORT_VIEWS.includes(tab) && addedAt(card.appid) ? ` · ➕ Added ${escapeHtml(fmtShort(addedAt(card.appid)))}` : ''}${
-        noMail.has(card.appid) ? '<span class="badge">📭 No email</span>' : ''}${
-        issue ? `<span class="badge warn" title="${escapeHtml(issue.reason || '')}">⚠️ ${escapeHtml(issueText(issue))}</span>` : ''}</div>
-      ${socialsHtml(card.appid)}
-      ${img}${thumbs}${shotsCtl}${allShots}
-      ${tab === 'passed' && card.folder && m && !m.missing && Array.isArray(m.images) && !m.images.includes('SpriteSheet_Screenshots.png') ? '<p>Screenshots are incomplete; accepting rebuilds them from Steam.</p>' : ''}
-      ${review ? `<details><summary>Triage: ${escapeHtml(review.decision)}</summary><p>${escapeHtml(review.reason || "")}</p>${review.criteria ? `<p>Criteria: ${escapeHtml(review.criteria)}</p>` : ''}</details>` : ""}
-      <div class="desc">${m ? escapeHtml(m.desc || "") : "Loading…"}</div>
-      ${gameTestHtml(card.appid)}${mail}
-      <div class="nav">
-        <button class="prev" aria-label="Previous game" title="Previous (←)" onclick="move(-1)">←</button><span>${i + 1} / ${list.length}</span><button class="next" aria-label="Next game" title="Next (→)" onclick="move(1)">→</button>
-      </div>
-      <div class="actions">
-        ${B.map(([label, action, cls]) => `<button class="${cls}" onclick="doAct('${action}')">${label}</button>`).join("")}
-      </div>
-    </div>`);
-  view.querySelectorAll('button, select').forEach(button => {
-    const cardAction = button.closest('.actions');
-    const globalAction = button.closest('.bulk.top');
-    button.disabled = bulkBusy || button.hasAttribute('data-unavailable') ||
-      (globalAction && (writeBusy || pendingCards.size > 0 || failed.length > 0)) ||
-      (cardAction && ((writeBusy && !pendingCards.size) || failed.some(item => item[1].appid === card.appid)));
-  });
+  view.className = tab === "campaign" ? "page wide" : tab === "home" ? "page" : "";
+  if (tab !== "campaign" && campOpen) closeCamp();
+  if (tab === "campaign") renderCampaign(view);
+  else if (tab === "home") renderHome(view);
+  else if (tab === "replies") renderReplies(view);
+  else renderList(view);
 }
 
-// Home: a control panel of counts. Tiles for the review views open that view.
-const TILES = [
-  ["Review", [["pending", "Pending", "pending"], ["triaged", "Triaged"], ["passed", "Passed", "passed"],
-              ["flagged", "Flagged", "flagged"], ["no_mail", "No email (not accepted)"]]],
-  ["Outreach", [["verifying", "Verifying email"], ["accepted", "Accepted", "accepted"], ["drafted", "Drafted", "mail"], ["scheduled", "Scheduled", "scheduled"],
-                ["sending", "Sending"], ["sent", "Sent"], ["bounced", "Bounced"], ["replied", "Replied"]]],
-  ["Quarantine", [["invalid", "Invalid"]]],
-];
+// ---- the lists: Steam games and campaign leads side by side, the picked one on the right ----
+// tab is one of: home, the New lists (NEW_VIEWS), accepted, mail (Drafts), scheduled, replies, campaign.
+const NEW_VIEWS = [["pending", "Pending"], ["passed", "Passed"], ["flagged", "Flagged"], ["fresh", "Campaign leads"],
+  ["testing", "Testing the address"], ["out", "Not worth mailing"]];
+const isNewView = (t) => NEW_VIEWS.some(([k]) => k === t);
+const navOf = (t) => (isNewView(t) ? "new" : t);
+const LIST_LIMIT = 300;                // rows drawn at once; search narrows the rest
+let newView = "passed";                // the New list that was open last
+let source = "all", listQuery = "";    // all | steam | campaign, and the search text of the open list
+let detailOpen = false;                // phones show either the list or the picked one
+const picked = {};                     // tab -> key of the picked item; idx[tab] is its place in the list
+
+// What research decided about a lead that has not been mailed: it waits for the owner's Reject.
+const campOut = (x) => x.research_verdict === "do_not_send" && ["New", "Accepted"].includes(campStage(x));
+const campDone = (x) => CAMPS.find((c) => c.strategy === x.strategy)?.status === "Completed";
+const campTesting = (x) => campStage(x) === "Verifying" || (campStage(x) === "New" && campTestsOf(x).some((t) => t.status !== "bounced"));
+// The campaign leads of one list. Every lead is in at most one.
+function campStageLeads(t) {
+  if (!C) return [];
+  if (t === "out") return C.filter(campOut);
+  if (t === "testing") return C.filter((x) => !campOut(x) && campTesting(x));
+  if (t === "fresh") return C.filter((x) => campStage(x) === "New" && !campOut(x) && !campTesting(x) && !campDone(x));
+  const stages = CAMP_TABS[t];
+  return stages ? C.filter((x) => stages.includes(campStage(x)) && !campOut(x)) : [];
+}
+const byStatusTime = (a, b) => String(a.status_at || "").localeCompare(String(b.status_at || "")) || a.id - b.id;
+const steamName = (card) => S.names?.[card.appid] || S.issues?.[card.appid]?.game || (card.folder || "").split("_").slice(0, -1).join(" ") || String(card.appid);
+const nameOf = (item) => (item.card ? steamName(item.card) : item.lead.studio);
+const campName = (x) => CAMPS.find((c) => c.strategy === x.strategy)?.name || x.strategy;
+function listItems(t = tab) {
+  return [...(Q?.[t] || []).map((card) => ({ key: `s${card.appid ?? card.folder}`, card })),
+    ...campStageLeads(t).sort(byStatusTime).map((lead) => ({ key: campKey(lead), lead }))];
+}
+function shownItems() {
+  let items = listItems();
+  if (source !== "all" && !isNewView(tab)) items = items.filter((i) => (source === "steam") === !!i.card);
+  const words = listQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  return items.filter((i) => {
+    const text = (i.card ? [steamName(i.card), i.card.appid, emailsOf(i.card.appid)]
+      : [i.lead.studio, i.lead.to_email, i.lead.cc_email, i.lead.best_email, i.lead.what_they_make, i.lead.mail_subject, i.lead.research_note])
+      .filter(Boolean).join(" ").toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
+// The picked item. It is followed by key, so a refresh that adds rows never swaps it for another
+// one; when it leaves the list (accepted, scheduled, rejected), the next one takes its place.
+function pickedItem(items = shownItems()) {
+  if (!items.length) { delete picked[tab]; return null; }
+  let i = items.findIndex((x) => x.key === picked[tab]);
+  if (i < 0) { i = Math.min(Math.max(idx[tab] || 0, 0), items.length - 1); shot = 0; showAll = false; }
+  idx[tab] = i; picked[tab] = items[i].key;
+  return items[i];
+}
+const pickedCard = () => pickedItem()?.card || null;
+function pick(key) { picked[tab] = key; detailOpen = true; shot = 0; showAll = false; armed = null; render(); }
+function backToList() { detailOpen = false; render(); }
+function openTab(t, src = "all") {
+  if (t === "new") t = newView;
+  if (isNewView(t)) newView = t;
+  if (t !== tab) { listQuery = ""; replyQuery = ""; }
+  tab = t; source = src; detailOpen = false; shot = 0; armed = null; showAll = false;
+  if (t === "replies") openReply = null;
+  render();
+  document.querySelector(".tab.on")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
+function setSource(src) { source = src; detailOpen = false; armed = null; render(); }
+function setListQuery(value) { listQuery = String(value ?? ""); armed = null; render(); }
+const seg = (options, current, onclick) => `<div class="seg" role="group">${options.map(([k, label, n]) =>
+  `<button class="${k === current ? "on" : ""}" aria-pressed="${k === current}" onclick="${onclick}('${k}')">${label} ${n}</button>`).join("")}</div>`;
+// The count on each tab. New leaves out the leads already marked not worth mailing.
+function navCount(t) {
+  if (t === "home" || t === "campaign") return "";
+  if (t === "replies") return R ? R.filter((c) => convStatus(c) === "unread").length : (S.repliesUnread ?? "");
+  if (t === "new") return NEW_VIEWS.reduce((n, [k]) => n + (k === "out" ? 0 : listItems(k).length), 0);
+  return listItems(t).length;
+}
+// A second click confirms; anything else (another tab, a search, Cancel) disarms it.
+const confirmBtn = (key, label, sure, onclick, off = false) => (armed === key
+  ? `<button class="btn go" onclick="${onclick}">${sure}</button><button class="btn" onclick="armed=null;render()">Cancel</button>`
+  : `<button class="btn" ${off ? "disabled data-unavailable" : ""} onclick="${onclick}">${label}</button>`);
+// A draft or game without its files cannot be acted on in bulk: there is nothing to look at.
+const cardReady = (card) => !!(card.folder || S.issues?.[card.appid]);
+function bulkButtons(items) {
+  if (bulkBusy) return `<button class="btn" disabled>${escapeHtml(bulkLabel)}… ${bulkDone} / ${bulkTotal}</button>`;
+  if (!items.length) return "";
+  if (tab === "flagged") return confirmBtn("deleteAll", `Delete all ${items.length}`, `Yes, delete all ${items.length}. This can't be undone`, "deleteAll()");
+  if (tab === "passed") {
+    const n = items.filter((i) => !noMail.has(i.card.appid)).length;
+    return confirmBtn("acceptAll", `Accept all ${n} with an email`, `Yes, accept ${n}`, "acceptAll()", !n);
+  }
+  if (tab === "mail") {
+    const n = items.filter((i) => i.lead || cardReady(i.card)).length;
+    return confirmBtn("approveAll", `Schedule all ${n}`, `Yes, schedule ${n}`, "approveAll()", !n);
+  }
+  if (tab === "fresh") {
+    const n = items.filter((i) => !campHeld(i.lead)).length;
+    return confirmBtn("acceptLeads", `Accept all ${n}`, `Yes, accept ${n}`, "acceptLeads()", !n);
+  }
+  if (tab === "out") return confirmBtn("rejectOut", `Reject all ${items.length}`, `Yes, reject ${items.length}`, "rejectOut()");
+  return "";
+}
+const EMPTY_LIST = { pending: "Nothing pending.", passed: "No passed games waiting.", flagged: "No flagged games right now.",
+  fresh: "No new campaign leads. Import some in Campaigns.", testing: "No address is being tested.", out: "Nothing here.",
+  accepted: "Nothing here. Accepted leads wait here until their mail is written.", mail: "No drafts waiting.",
+  scheduled: "Nothing scheduled. Schedule a mail from Drafts and it waits here until it goes out." };
+// The second line and the right-hand word of one row.
+function rowText(item) {
+  if (item.card) {
+    const a = item.card.appid, review = S.triageReviews?.[a];
+    const hold = (S.tests || []).some((t) => t.email === emailsOf(a).split(",")[0].trim().toLowerCase());
+    const line = tab === "pending" ? (cardReady(item.card) ? S.releases?.[a] || "" : "Waiting for its screenshots")
+      : tab === "testing" ? "Checking the address" : isNewView(tab) ? (review?.reason || S.releases?.[a] || "") : emailsOf(a);
+    return [line, hold ? "On hold" : noMail.has(a) && isNewView(tab) ? "No email" : "Steam", hold];
+  }
+  const x = item.lead, stage = campStage(x), hold = campHold(x);
+  const line = tab === "out" ? x.research_note : tab === "testing" ? (stage === "Verifying" ? "Checking the address" : hold ? testShort(hold) : "The test mail did not bounce")
+    : ["Drafted", "Scheduled", "Sending"].includes(stage) ? x.mail_subject : x.what_they_make;
+  return [line || "", hold ? "On hold" : campName(x), !!hold];
+}
+function rowHtml(item) {
+  const [line, right, warn] = rowText(item);
+  return `<button class="row ${item.key === picked[tab] ? "on" : ""}" onclick="pick('${escapeHtml(item.key)}')"><span class="t"><span class="n">${
+    escapeHtml(nameOf(item))}</span><span class="r ${warn ? "warnc" : ""}">${escapeHtml(right)}</span></span><div class="s">${escapeHtml(String(line).slice(0, 140))}</div></button>`;
+}
+function renderList(view) {
+  const all = listItems(), items = shownItems(), item = pickedItem(items);
+  const n = (steam) => all.filter((i) => !!i.card === steam).length;
+  const segs = isNewView(tab)
+    ? seg(NEW_VIEWS.map(([k, label]) => [k, label, listItems(k).length]).filter(([k, , count]) => k !== "fresh" || count || tab === k), tab, "openTab")
+    : seg([["all", "All", all.length], ["steam", "Steam", n(true)], ["campaign", "Campaign", n(false)]], source, "setSource");
+  const steamShown = items.some((i) => i.card);
+  const sorter = SORT_VIEWS.includes(tab) && steamShown ? sortSelect(LIST_SORTS, listSort[tab], `setSort('${tab}', this.value)`) : "";
+  const send = tab === "scheduled" && (S.scheduled || all.some((i) => i.lead && campStage(i.lead) === "Scheduled")) ? ghaBtn("Send scheduled mails", "send") : "";
+  const bar = `<div class="bar">${segs}<input type="search" id="listSearch" aria-label="Search this list" placeholder="Search" value="${escapeHtml(listQuery)}" oninput="setListQuery(this.value)">${
+    sorter}<span class="end">${bulkButtons(items)}${send}</span></div>`;
+  if (!item) {
+    paint(view, `${bar}<div class="empty">${pendingCards.size ? "Your actions are still saving…" : listQuery && all.length ? `Nothing matches “${escapeHtml(listQuery)}”.`
+      : C === null && !Q[tab] ? escapeHtml(campError || "Loading campaign leads…") : EMPTY_LIST[tab]}</div>`);
+    return;
+  }
+  const limit = Math.max(LIST_LIMIT, idx[tab] + 50);
+  const [body, acts] = item.card ? steamDetail(item.card) : leadDetail(item.lead);
+  paint(view, `${bar}<div class="split ${detailOpen ? "open" : ""}"><div class="list" data-keep="${tab}|${source}">${items.slice(0, limit).map(rowHtml).join("")}${
+    items.length > limit ? `<div class="more">Showing ${limit} of ${items.length}. Search to find the others.</div>` : ""}</div>
+    <div class="det"><div class="scroll" data-keep="${escapeHtml(tab + item.key)}"><div class="in"><button class="btn back" onclick="backToList()">Back to list</button>${body}</div></div>
+      <div class="acts">${acts}</div></div></div>`);
+  const card = item.card;
+  view.querySelectorAll(".bar button, .bar select, .acts button").forEach((button) => {
+    if (button.closest(".seg")) return;
+    const cardAction = button.closest(".acts");
+    button.disabled = bulkBusy || campBusy || button.hasAttribute("data-unavailable") ||
+      (!cardAction && button.tagName === "BUTTON" && (writeBusy || pendingCards.size > 0 || failed.length > 0)) ||
+      (cardAction && !!card && ((writeBusy && !pendingCards.size) || failed.some((f) => f[1].appid === card.appid)));
+  });
+}
+// Lays out "label: value" lines; a line without a value is left out. Values are HTML.
+const facts = (rows) => `<dl class="facts">${rows.filter(([, v]) => v).map(([k, v, cls]) => `<dt>${k}</dt><dd class="${cls || ""}">${v}</dd>`).join("")}</dl>`;
+const letter = (subject, body) => `<div class="letter">${subject ? `<b>${escapeHtml(subject)}</b>` : ""}${escapeHtml(body)}</div>`;
+
+// ---- one Steam game ----
+function steamDetail(card) {
+  const appid = card.appid, issue = S.issues?.[appid];
+  const m = card.folder ? manifests.get(card.folder) : { name: steamName(card), images: [], meta: "",
+    desc: issue ? "Screenshots were removed after the earlier send. Accepting rebuilds them from Steam." : "" };
+  if (m === undefined) manifest(card.folder);     // kick off fetch; rerenders when done
+  if (Q[tab]) prefetch(Q[tab], Q[tab].indexOf(card));
+  let imgs = (m && m.images) || [];
+  // sprite sheet first
+  imgs = [...imgs].sort((a, b) => b.includes("SpriteSheet") - a.includes("SpriteSheet"));
+  shot = Math.min(shot, Math.max(imgs.length - 1, 0));
+  const hero = imgs.length ? imageTag(card.folder, imgs[shot], 'class="hero" fetchpriority="high"')
+    : m?.missing ? `<p>${escapeHtml(m.error || "Media unavailable")} <button class="btn" onclick="retryMedia()">Retry images</button></p>`
+    : card.folder && !m ? '<div class="hero"></div>' : "";
+  const thumbs = imgs.length > 1
+    ? `<div class="thumbs">${imgs.map((f, k) => imageTag(card.folder, f, `loading="lazy" data-thumb class="${k === shot ? "on" : ""}" onclick="shot=${k};render()"`)).join("")}</div>
+       <button class="btn" onclick="showAll=!showAll;render()">${showAll ? "Hide screenshots" : `Show all ${imgs.length} screenshots`}</button>` : "";
+  const allShots = showAll ? `<div class="shotsall">${imgs.map((f) => imageTag(card.folder, f, 'loading="lazy"')).join("")}</div>` : "";
+  const review = S.triageReviews?.[appid], emails = emailsOf(appid);
+  const why = review ? `${escapeHtml(review.reason || review.decision)}` : "";
+  const waiting = ["accepted", "mail", "scheduled"].includes(tab);
+  const text = String((m && m.mail) || ""), split = text.match(/^Subject:\s*(.*)\r?\n+([\s\S]*)$/i);
+  const mail = tab === "mail" || tab === "scheduled"
+    ? (text ? letter(split?.[1], split ? split[2] : text) : `<p class="dim">${m ? "The draft was not found." : "Loading the draft…"}</p>`) : "";
+  const sub = [metaHtml(appid, m), escapeHtml(S.releases?.[appid] || "No release date"),
+    `<a href="https://store.steampowered.com/app/${appid}/" target="_blank" rel="noopener">Steam page</a>`,
+    SORT_VIEWS.includes(tab) && addedAt(appid) ? `Added ${escapeHtml(fmtShort(addedAt(appid)))}` : ""].filter(Boolean).join(" · ");
+  const incomplete = tab === "passed" && card.folder && m && !m.missing && Array.isArray(m.images) && !m.images.includes("SpriteSheet_Screenshots.png");
+  const body = `${hero || thumbs ? `<div class="shots">${hero}${thumbs}${allShots}</div>` : ""}
+    <h2>${escapeHtml(String((m && m.name) || steamName(card)))}</h2>
+    <div class="sub">${sub}</div>
+    ${socialsHtml(appid)}
+    ${facts([[tab === "flagged" ? "Why flagged" : tab === "passed" ? "Why it passed" : "Triage", why],
+      waiting ? ["To", escapeHtml(emails || "no address"), emails ? "" : "warnc"]
+        : tab === "testing" ? ["Address", "Being checked now. It moves to Accepted if the address works."]
+        : ["Address", noMail.has(appid) ? "No email found yet, so it can't be accepted" : "Found", noMail.has(appid) ? "warnc" : "good"],
+      ["Problem", issue ? `<span title="${escapeHtml(issue.reason || "")}">${escapeHtml(issueText(issue))}</span>` : "", "warnc"]])}
+    ${waiting ? gameTestHtml(appid) : ""}
+    ${incomplete ? '<p class="dim">Screenshots are incomplete. Accepting rebuilds them from Steam.</p>' : ""}
+    ${mail}<div class="desc">${m ? escapeHtml(m.desc || "") : "Loading…"}</div>
+    ${review?.criteria ? `<details><summary>Triage rules used</summary><p class="dim">${escapeHtml(review.criteria)}</p></details>` : ""}`;
+  const B = {
+    pending: [["Accept", "triage_pass", "go"], ["Reject", "reject", "no"]],
+    passed: [["Accept", "accept", "go"], ["Flag", "flag", ""]],
+    flagged: [["Pass", "pass", "go"], ["Delete", "reject", "no"]],
+    accepted: [["Reject", "reject", "no"]],
+    mail: [["Schedule", "approve", "go"], ["Reject", "reject", "no"]],
+    scheduled: [["Reject", "reject", "no"]],
+  }[tab] || [];
+  const acts = !cardReady(card) && ["pending", "mail"].includes(tab)
+    ? `<span class="dim">${tab === "pending" ? "You can decide once its screenshots are loaded." : "The files of this draft are missing."}</span>`
+    : B.map(([label, action, cls]) => `<button class="btn ${cls}" onclick="doAct('${action}')">${label}</button>`).join("");
+  return [body, acts + (tab === "accepted" ? '<span class="dim">Waiting for its mail to be written.</span>' : tab === "scheduled" ? '<span class="dim">Goes out with the next send run.</span>' : "")];
+}
+
+// ---- one campaign lead ----
+const testShort = (t) => ({ queued: "The test mail is waiting to be sent", sending: "The test mail is being sent", waiting: "Waiting 5 minutes for a bounce",
+  delayed: "On hold: the test mail has not been delivered yet", blocked: "On hold: their server refused the test mail", bounced: "The test mail bounced" }[t.status] || t.status);
+// The test that keeps this lead's mail from being sent, if any: its To or Cc is not ok yet.
+function campHold(x) {
+  const mine = mailAddresses(x);
+  return campTestsOf(x).find((t) => t.status !== "ok" && (mine.includes(t.email) || (!mine.length && t.status !== "bounced")));
+}
+function leadDetail(x) {
+  const stage = campStage(x), key = escapeHtml(campKey(x)), tests = campTestsOf(x), hold = campHold(x), camp = CAMPS.find((c) => c.strategy === x.strategy);
+  const sent = tests.filter((t) => t.status === "ok" && mailAddresses(x).includes(t.email));
+  const address = hold ? [escapeHtml(testLine(hold, campTestsPaused)), "warnc"]
+    : stage === "Verifying" ? ["Being checked now. It moves to Accepted if the address works.", ""]
+    : sent.length ? [`Tested, ${sent.length > 1 ? "neither bounced" : "did not bounce"}`, "good"]
+    : tests.some((t) => t.status === "ok") ? ["The test mail did not bounce", "good"]
+    : x.to_email ? ["Confirmed", "good"] : [];
+  const paused = camp && camp.status !== "Active" && ["Scheduled", "Drafted"].includes(stage);
+  const written = x.mail_subject && ["Drafted", "Scheduled", "Sending"].includes(stage);
+  const body = `<h2>${escapeHtml(x.studio)}</h2>
+    <div class="sub">${escapeHtml(campName(x))}${/^https?:\/\//i.test(x.website || "") ? ` · <a href="${escapeHtml(x.website)}" target="_blank" rel="noopener">website</a>` : ""}${
+      paused ? ` <span class="badge warn">Campaign ${camp.status.toLowerCase()}: not sending</span>` : ""}</div>
+    ${facts([["Why not", tab === "out" ? escapeHtml(x.research_note || "No reason saved") : "", "warnc"],
+      ["To", escapeHtml(x.to_email || x.best_email || "no address")], ["Cc", escapeHtml(x.cc_email || "")],
+      ["Address", tab === "out" ? "" : address[0], address[1]],
+      ["Problem", escapeHtml(x.email_issue || ""), "warnc"],
+      ["Also", campHeld(x) ? `Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}` : "", "warnc"],
+      ["Makes", escapeHtml(x.what_they_make || "")],
+      ["Next", stage === "Accepted" && tab !== "out" ? nextStep(x) : ""]])}
+    ${testHistoryHtml(tests)}
+    ${written ? letter(x.mail_subject, x.mail_body || "") : ""}
+    <details data-key="${key}" ontoggle="leadNotes(this)"><summary>Research notes</summary><div class="md">Loading…</div></details>`;
+  const b = (label, action, cls = "", extra = "") => `<button class="btn ${cls}" onclick="campDo('${action}','${key}'${extra})">${label}</button>`;
+  const acts = tab === "out" ? b("Reject", "reject", "go") + b("Mail them anyway", "mail_anyway")
+    : stage === "New" ? (hold ? '<span class="dim">Waiting for the test mail.</span>' : campHeld(x) ? b("Accept anyway", "accept", "", ",{include_held:true}") : b("Accept", "accept", "go")) + b("Reject", "reject", "no")
+    : stage === "Drafted" ? b("Schedule", "approve", "go") + b("Write a new draft", "redraft") + b("Reject", "reject", "no")
+    : stage === "Scheduled" ? b("Unschedule", "unschedule") : stage === "Accepted" ? b("Reject", "reject", "no")
+    : stage === "Sending" ? '<span class="dim">Being sent now.</span>' : "";
+  return [body, acts];
+}
+function nextStep(x) {
+  if (!x.researched_at) return "Waiting for research";
+  if (!x.mail_template) return "Researched, but no template fits. Needs your decision";
+  return `Researched ${escapeHtml(fmtShort(x.researched_at))}${x.research_verdict === "no_recent_activity" ? ", no recent activity" : ""}. Waiting for its mail to be written`;
+}
+async function leadNotes(box) {
+  const lead = campLead(box.dataset.key), out = box.querySelector("div");
+  if (!box.open || box.dataset.loaded || !lead) return;
+  box.dataset.loaded = "1";
+  try { out.innerHTML = await leadWriteUp(lead); }
+  catch (e) { delete box.dataset.loaded; out.textContent = `Could not load the notes: ${e.message}. Close and open again.`; }
+}
+
+// ---- Home: what needs the owner, then where everything is ----
+// One row per source. Steam counts come from /api/state; campaign counts from the leads.
+function overviewRows() {
+  const c = S.counts || {}, steam = (t) => (Q[t] || []).length;
+  const mailed = (c.sent || 0) + (c.replied || 0) + (c.bounced || 0);
+  const rows = [{ name: "Steam", New: ["pending", "passed", "flagged", "testing"].reduce((n, t) => n + steam(t), 0), Accepted: steam("accepted"), Drafts: steam("mail"),
+    Scheduled: steam("scheduled") + (c.sending || 0), Mailed: mailed, Replied: c.replied || 0, Bounced: c.bounced || 0 }];
+  const lists = Object.fromEntries(["fresh", "testing", "accepted", "mail", "scheduled"].map((t) => [t, campStageLeads(t)]));
+  for (const camp of CAMPS) {
+    const n = (t) => lists[t].filter((x) => x.strategy === camp.strategy).length;
+    const s = campStats(C.filter((x) => x.strategy === camp.strategy));
+    rows.push({ name: camp.name, camp, New: n("fresh") + n("testing"), Accepted: n("accepted"), Drafts: n("mail"), Scheduled: n("scheduled"),
+      Mailed: s.out, Replied: s.replied, Bounced: s.bounced });
+  }
+  return rows;
+}
+const OVERVIEW_COLS = ["New", "Accepted", "Drafts", "Scheduled", "Mailed", "Replied", "Bounced"];
+function overviewTable(withStatus = false) {
+  const rows = overviewRows();
+  const total = Object.fromEntries(OVERVIEW_COLS.map((k) => [k, rows.reduce((n, r) => n + r[k], 0)]));
+  const line = (r, name, status, cls = "") => `<tr class="${cls}"><td>${name}</td>${withStatus ? `<td>${status}</td>` : ""}${
+    OVERVIEW_COLS.map((k) => `<td>${r[k].toLocaleString("en-US")}</td>`).join("")}<td>${pct(r.Mailed ? r.Replied / r.Mailed : null)}</td></tr>`;
+  return `<div class="tw"><table><tr><th></th>${withStatus ? "<th>Status</th>" : ""}${OVERVIEW_COLS.map((k) => `<th>${k}</th>`).join("")}<th>Reply rate</th></tr>${
+    rows.map((r) => line(r, r.camp ? `<button class="link" onclick="campGo('${escapeHtml(r.camp.strategy)}')">${escapeHtml(r.name)}</button>` : r.name,
+      r.camp ? `<span class="pill cs-${r.camp.status}">${r.camp.status}</span>` : "")).join("")}${line(total, "Total", "", "sum")}</table></div>`;
+}
 function renderHome(view) {
-  const c = S.counts || {};
-  const tiles = TILES.map(([group, items]) => `<h2>${group}</h2>` + items
-    .filter(([key]) => key !== "sending" || c.sending)
-    .map(([key, label, target]) => target
-      ? `<button class="tile" onclick="openTab('${target}')"><b>${c[key] ?? 0}</b><span>${label}</span></button>`
-      : `<div class="tile"><b>${c[key] ?? 0}</b><span>${label}</span></div>`).join("")).join("");
-  const controls = (S.pendingDrafts ? ghaBtn("✍️ Draft accepted mails", "draft") : "") +
-    (S.scheduled || campStageLeads("scheduled").some((x) => campStage(x) === "Scheduled") ? ghaBtn("📨 Send scheduled mails", "send") : "");
-  paint(view, `${controls ? `<div class="bulk top">${controls}</div>` : ""}<div class="home">${tiles}${campTiles()}</div>${sendersPanel()}`);
-  view.querySelectorAll('.bulk.top button').forEach(button => {
-    button.disabled = bulkBusy || button.hasAttribute('data-unavailable') || writeBusy || pendingCards.size > 0 || failed.length > 0;
+  const c = S.counts || {}, n = (t) => listItems(t).length, steam = (t) => (Q[t] || []).length;
+  const passedNoMail = Q.passed.filter((x) => noMail.has(x.appid)).length;
+  const todo = [["mail", n("mail"), "Drafts to schedule", `${steam("mail")} Steam, ${n("mail") - steam("mail")} campaign`],
+    ["replies", navCount("replies"), "Replies to read", "Studios that wrote back"],
+    ["passed", n("passed"), "Passed games to accept or flag", passedNoMail ? `${passedNoMail} of them have no email yet` : ""],
+    ["pending", Q.pending.filter(cardReady).length, "Pending games to look at", ""],
+    ["flagged", n("flagged"), "Flagged games to check", ""],
+    ["fresh", n("fresh"), "New campaign leads to accept", ""],
+    ["out", n("out"), "Leads to reject", "Already looked at, not worth mailing. Each one shows why"]].filter((x) => Number(x[1]) > 0);
+  const buttons = (S.pendingDrafts ? ghaBtn("Draft accepted mails", "draft") : "") +
+    (S.scheduled || campStageLeads("scheduled").some((x) => campStage(x) === "Scheduled") ? ghaBtn("Send scheduled mails", "send") : "");
+  const extra = [["triaged", "triaged"], ["no_mail", "with no email"], ["verifying", "with the address being checked"], ["invalid", "invalid"]]
+    .filter(([k]) => c[k]).map(([k, label]) => `${c[k].toLocaleString("en-US")} ${label}`).join(", ");
+  paint(view, `<h2 class="sec">Needs you</h2>${todo.length ? `<div class="todo">${todo.map(([t, count, title, note]) =>
+      `<button onclick="openTab('${t}')"><b>${count}</b><span>${title}<span>${note}</span></span><i>Open</i></button>`).join("")}</div>` : '<p class="dim">Nothing right now.</p>'}
+    ${buttons ? `<div class="homebtns">${buttons}</div>` : ""}
+    <h2 class="sec">Where everything is</h2>${campError && C === null ? `<p class="warnc">${escapeHtml(campError)}</p>` : ""}${overviewTable()}
+    ${extra ? `<p class="meta" style="margin-top:8px">Steam games also: ${extra}.</p>` : ""}${sendersPanel()}`);
+  view.querySelectorAll(".homebtns button").forEach((button) => {
+    button.disabled = bulkBusy || button.hasAttribute("data-unavailable") || writeBusy || pendingCards.size > 0 || failed.length > 0;
   });
 }
 // Sending accounts: each mailbox's cap per rolling 24 hours and what it sent in that window.
@@ -801,16 +1015,19 @@ function sendersPanel() {
     const warn = r.daily_cap > 0 && !canSend(r);
     // Offered only when the sign-in is missing or failed. "paused" is about the cap, not the sign-in.
     const connect = r.provider === "microsoft" && !/^(ok|paused)/.test(r.status || "")
-      ? ` <button ${accountsBusy ? 'disabled' : ''} onclick="connectMicrosoft('${escapeHtml(r.email)}')">Connect</button>` : '';
+      ? ` <button class="btn" ${accountsBusy ? 'disabled' : ''} onclick="connectMicrosoft('${escapeHtml(r.email)}')">Connect</button>` : '';
     return `<tr><td>${escapeHtml(r.email)}</td><td>${escapeHtml(r.provider)}</td>
-      <td class="num">${r.sent_24h} / ${r.daily_cap}${full ? ' <span class="badge">full</span>' : ''}</td>
+      <td class="num">${r.sent_24h} of ${r.daily_cap}${full ? ' <span class="badge">full</span>' : ''}</td>
       <td>${warn ? `<span class="badge warn">${escapeHtml(status)}</span>` : escapeHtml(status)}${connect}</td></tr>`;
   }).join("");
-  return `<h2 class="senders-title">Sending accounts</h2><table class="senders"><thead><tr><th>Account</th><th>Provider</th>
-    <th class="num">Sent (24h) / cap per day</th><th>Status</th></tr></thead><tbody>${body}</tbody>
-    <tfoot><tr><td colspan="2">Total (accounts that can send)</td><td class="num">${sent} / ${total}</td>
-    <td><button ${accountsBusy ? 'disabled' : ''} onclick="checkAccounts()">${accountsBusy ? 'Checking sign-in…' : 'Check sign-in for all accounts'}</button></td></tr></tfoot></table>`;
+  const bad = rows.filter(r => r.daily_cap > 0 && !canSend(r)).length;
+  return `<h2 class="sec">Sending</h2><p>${sent} of ${total} mails used in the last 24 hours. ${bad
+      ? `<span class="badc">${bad} mailbox${bad === 1 ? " has" : "es have"} a problem.</span>` : '<span class="good">All mailboxes work.</span>'}</p>
+    <details ${sendersOpen || bad || accountsBusy ? "open" : ""} ontoggle="sendersOpen=this.open"><summary>Show the mailboxes</summary>
+    <div class="tw" style="margin-top:10px"><table class="senders"><tr><th>Mailbox</th><th>Provider</th><th class="num">Last 24 hours</th><th>Status</th></tr>${body}</table></div>
+    <div class="homebtns"><button class="btn" ${accountsBusy ? 'disabled data-unavailable' : ''} onclick="checkAccounts()">${accountsBusy ? 'Checking sign-in…' : 'Check sign-in for all accounts'}</button></div></details>`;
 }
+let sendersOpen = false;
 // Account actions run in the worker and answer in one request. They are not queued or retried:
 // a sign-in code works once, and a check is simply run again.
 let accountsBusy = false;
@@ -847,8 +1064,6 @@ async function connectMicrosoft(email) {
     await checkAccounts();
   } catch (e) { accountsBusy = false; toast(`Connect ${email}: ${e.message}`); render(); }
 }
-function openTab(t) { tab = t; shot = 0; armed = null; showAll = false; render(); }
-
 // ---- Campaign view: the list of campaigns, then one campaign's leads, sequence, settings and
 // analytics. A campaign's config says what its leads are called and which fields they have. ----
 let C = null;                 // /api/campaign leads of every campaign (null until loaded)
@@ -891,47 +1106,43 @@ let campBusy = false;
 const campStage = (x) => (x.mail_status === "Sent" && x.replied ? "Replied" : x.mail_status || "New");
 const campHeld = (x) => !!x.tracker_match || /Already in tracker/i.test(x.flags || "");
 const CAMP_STAGES = ["New", "Verifying", "Accepted", "Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced", "Rejected"];
-// The review tabs that also list campaign mails, and the stages each one shows.
-const CAMP_TABS = { accepted: ["Verifying", "Accepted"], mail: ["Drafted"], scheduled: ["Scheduled", "Sending"] };
-const viewKind = { accepted: "steam", mail: "steam", scheduled: "steam" };
-function campStageLeads(t) {
-  const stages = CAMP_TABS[t];
-  return stages && C ? C.filter((x) => stages.includes(campStage(x))) : [];
-}
-const campMode = () => !!CAMP_TABS[tab] && viewKind[tab] === "campaign";
-const campStageSorted = () => campStageLeads(tab).sort((a, b) => String(a.status_at || "").localeCompare(String(b.status_at || "")) || a.id - b.id);
-function setKind(kind) { viewKind[tab] = kind; shot = 0; armed = null; showAll = false; renderedHTML = null; render(); }
-function paintKindBar() {
-  const bar = $("#kindbar");
-  if (!bar) return;
-  const leads = campStageLeads(tab);
-  let html = "";
-  if (CAMP_TABS[tab] && (leads.length || viewKind[tab] === "campaign")) {
-    const on = viewKind[tab];
-    html = `<button class="${on === "steam" ? "on" : ""}" onclick="setKind('steam')">🎮 Steam ${Q[tab].length}</button>` +
-      `<button class="${on === "campaign" ? "on" : ""}" onclick="setKind('campaign')">🔎 Campaign ${leads.length}</button>`;
-  }
-  if (bar.innerHTML !== html) bar.innerHTML = html;
-}
+// The list tabs that take their campaign leads by mail stage (campStageLeads).
+const CAMP_TABS = { accepted: ["Accepted"], mail: ["Drafted"], scheduled: ["Scheduled", "Sending"] };
+// What an action leaves a lead in, shown at once; the reload that follows brings the saved state.
+const CAMP_AFTER = { accept: "Verifying", approve: "Scheduled", unschedule: "Drafted", redraft: "Accepted", reject: "Rejected", restore: "New" };
+const CAMP_BATCH = 500;                // the server takes at most 600 leads per request
 async function campAct(action, leads, extra = {}) {
   if (campBusy || !leads.length) return null;
   campBusy = true; render();
-  let out = null;
-  try {
-    const r = await fetch("/api/campaign/act", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, leads: leads.map((x) => ({ strategy: x.strategy, id: x.id })), ...extra }),
-      signal: AbortSignal.timeout(60000) });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || r.status);
-    out = body;
-    const done = { accept: "sent for email verification", approve: "scheduled", unschedule: "taken off the schedule",
-      redraft: "sent back for a new draft", reject: "rejected", restore: "restored" }[action] || "updated";
-    toast(`${out.moved.length} ${done}` + (out.failed.length ? `, ${out.failed.length} not changed` : ""), out.moved.length ? "info" : "error");
-  } catch (e) { toast(`Campaign action failed: ${e.message}`); }
-  campBusy = false;
-  await loadCampaign();
+  const out = { action, moved: [], failed: [] };
+  let error = null;
+  for (let i = 0; i < leads.length && !error; i += CAMP_BATCH) {
+    try {
+      const r = await fetch("/api/campaign/act", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, leads: leads.slice(i, i + CAMP_BATCH).map((x) => ({ strategy: x.strategy, id: x.id })), ...extra }),
+        signal: AbortSignal.timeout(60000) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || r.status);
+      out.moved.push(...body.moved); out.failed.push(...body.failed);
+    } catch (e) { error = e; }
+  }
+  const done = { accept: "sent for email verification", approve: "scheduled", unschedule: "taken off the schedule",
+    redraft: "sent back for a new draft", reject: "rejected", restore: "restored", mail_anyway: "back in the queue" }[action] || "updated";
+  const what = out.moved.length === 1 && leads.length === 1 ? leads[0].studio : out.moved.length;
+  if (out.moved.length || !error) toast(`${what} ${done}` + (out.failed.length ? `, ${out.failed.length} not changed` : "") +
+    (error ? `. Then it stopped: ${error.message}` : ""), out.moved.length && !error ? "info" : "error");
+  else toast(`Campaign action failed: ${error.message}`);
+  const moved = new Set(out.moved.map((x) => `${x.strategy}:${x.id}`));
+  for (const x of C || []) if (moved.has(campKey(x))) {
+    if (CAMP_AFTER[action]) x.mail_status = CAMP_AFTER[action];
+    if (action === "mail_anyway") { x.research_verdict = null; if (x.mail_status === "New") x.mail_status = "Verifying"; }
+  }
+  campBusy = false; campVersion++; armed = null;
+  render();
   if (campOpen) paintCampStage();
-  return out;
+  // The lists already show the result, so the next action does not wait for this reload.
+  loadCampaign().then(() => { if (campOpen) paintCampStage(); });
+  return error && !out.moved.length ? null : out;
 }
 function campAcceptPicked() {
   const leads = C.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New");
@@ -943,6 +1154,7 @@ function campAcceptPicked() {
 }
 function campPick(key, on) { if (on) campPicked.add(key); else campPicked.delete(key); paintCampRows(); }
 function campPickShown(on) { for (const x of campShown) if (on && campStage(x) === "New") campPicked.add(campKey(x)); else campPicked.delete(campKey(x)); paintCampRows(true); }
+const mailAddresses = (x) => [x.to_email, ...(x.cc_email || "").split(",")].filter(Boolean).map((e) => e.trim().toLowerCase());
 function campLead(key) { return C?.find((x) => campKey(x) === key); }
 function campDo(action, key, extra) {
   if (action === "reject") { campReject(key); return; }
@@ -978,27 +1190,30 @@ function testLine(t, paused) {
 const testHtml = (t, paused) => `<div class="${["delayed", "blocked", "bounced"].includes(t.status) ? "note" : "meta"}">${escapeHtml(testLine(t, paused))}</div>`;
 // The tests of one campaign lead: its To and Cc, and any address tested for it.
 function campTestsOf(x) {
-  const mine = [x.to_email, x.cc_email].filter(Boolean).map((e) => e.trim().toLowerCase());
+  const mine = mailAddresses(x);
   return campTests.filter((t) => mine.includes(t.email) || t.batch === `${x.strategy}:${x.id}`);
 }
 const campTestHtml = (x) => campTestsOf(x).map((t) => testHtml(t, campTestsPaused)).join("");
-async function testHistory(box, email) {
+async function testHistory(box) {
   if (!box.open || box.dataset.loaded) return;
   box.dataset.loaded = "1";
-  const list = box.querySelector("div");
+  const list = box.querySelector("div"), emails = box.dataset.emails.split(" ");
   try {
-    const r = await fetch(`/api/address-test?email=${encodeURIComponent(email)}`, { signal: AbortSignal.timeout(20000) });
-    if (!r.ok) throw new Error(r.status);
-    const { events } = await r.json();
-    list.innerHTML = events.map((e) => `<div>${escapeHtml(fmtLong(e.at))}: <b>${escapeHtml(e.event)}</b>${e.detail ? ` ${escapeHtml(e.detail)}` : ""}</div>`).join("") || "Nothing recorded.";
+    const parts = await Promise.all(emails.map(async (email) => {
+      const r = await fetch(`/api/address-test?email=${encodeURIComponent(email)}`, { signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(r.status);
+      const { events } = await r.json();
+      return `<p><b>${escapeHtml(email)}</b>${events.map((e) => `<br>${escapeHtml(fmtLong(e.at))}: ${escapeHtml(e.event)}${e.detail ? `. ${escapeHtml(e.detail)}` : ""}`).join("") || "<br>Nothing recorded."}</p>`;
+    }));
+    list.innerHTML = parts.join("");
   } catch { delete box.dataset.loaded; list.textContent = "Could not load. Close and open again."; }
 }
-const testHistoryHtml = (t) => `<details data-email="${escapeHtml(t.email)}" ontoggle="testHistory(this, this.dataset.email)"><summary>Test mail history: ${escapeHtml(t.email)}</summary><div class="meta">Loading…</div></details>`;
+const testHistoryHtml = (tests) => (tests.length ? `<details data-emails="${escapeHtml(tests.map((t) => t.email).join(" "))}" ontoggle="testHistory(this)"><summary>Test mail history</summary><div class="meta">Loading…</div></details>` : "");
 // A game's test mail while it is not ok (the state only carries those).
 function gameTestHtml(appid) {
   const to = emailsOf(appid).split(",")[0].trim().toLowerCase();
   const t = to && (S.tests || []).find((x) => x.email === to);
-  return t ? testHtml(t, S.testsPaused) + testHistoryHtml(t) : "";
+  return t ? testHtml(t, S.testsPaused) + testHistoryHtml([t]) : "";
 }
 function campRecipients(x) {
   return x.to_email ? `<div class="to">To: ${escapeHtml(x.to_email)}${x.cc_email ? ` · Cc: ${escapeHtml(x.cc_email)}` : ""}</div>` : "";
@@ -1011,62 +1226,19 @@ function paintCampStage() {
   const stage = campStage(x), key = escapeHtml(campKey(x));
   const acts = [];
   const b = (label, action, cls = "", extra = "") => `<button class="${cls}" ${campBusy ? "disabled" : ""} onclick="campDo('${action}','${key}'${extra})">${label}</button>`;
-  if (stage === "New") acts.push(campHeld(x) ? b("Accept anyway", "accept", "go", ",{include_held:true}") : b("✅ Accept", "accept", "go"), b("Reject", "reject"));
+  if (stage === "New") acts.push(campHeld(x) ? b("Accept anyway", "accept", "go", ",{include_held:true}") : b("Accept", "accept", "go"), b("Reject", "reject"));
   if (stage === "Accepted") acts.push(b("Reject", "reject"));
-  if (stage === "Drafted") acts.push(b("✅ Approve", "approve", "go"), b("New draft", "redraft"), b("Reject", "reject"));
+  if (stage === "Drafted") acts.push(b("Schedule", "approve", "go"), b("Write a new draft", "redraft"), b("Reject", "reject"));
   if (stage === "Scheduled") acts.push(b("Unschedule", "unschedule"));
   if (stage === "Rejected") acts.push(b("Restore", "restore"));
   box.innerHTML = `<div class="cstage"><span class="pill st-${stage}">${stage}</span>
     ${stage === "Rejected" ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}
     ${campHeld(x) ? `<div class="note">⚠ Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}</div>` : ""}
-    ${campRecipients(x)}${campTestHtml(x)}${campTestsOf(x).map(testHistoryHtml).join("")}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+    ${campRecipients(x)}${campTestHtml(x)}${testHistoryHtml(campTestsOf(x))}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
     ${x.mail_subject && ["Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced"].includes(stage)
       ? `<details><summary>${escapeHtml(x.mail_subject)}</summary><div class="text" style="white-space:pre-wrap">${escapeHtml(x.mail_body || "")}</div></details>` : ""}
     ${x.sender ? `<div class="meta">From ${escapeHtml(x.sender)}${x.sent_at ? ` · ${escapeHtml(fmtLong(x.sent_at))}` : ""}</div>` : ""}
     ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}</div>`;
-}
-// Accepted / Mail / Scheduled, campaign side: one card per lead in that stage.
-function renderCampStage(view) {
-  if (C === null) {
-    if (!campLoading && !campError) loadCampaign();
-    paint(view, `<div class="empty">${escapeHtml(campError || "Loading campaign…")}</div>`);
-    return;
-  }
-  const leads = campStageSorted();
-  const dis = campBusy ? "disabled" : "";
-  const card = (x) => {
-    const stage = campStage(x), key = escapeHtml(campKey(x)), camp = CAMPS.find((c) => c.strategy === x.strategy);
-    const b = (label, action, cls = "") => `<button class="${cls}" ${dis} onclick="campDo('${action}','${key}')">${label}</button>`;
-    const acts = stage === "Drafted" ? b("Reject", "reject") + b("New draft", "redraft") + b("✅ Approve", "approve", "go")
-      : stage === "Scheduled" ? b("Unschedule", "unschedule")
-      : stage === "Accepted" ? b("Reject", "reject") : "";
-    return `<div class="ccard">
-      <h3><a onclick="openCamp('${key}')">${escapeHtml(x.studio)}</a> <span class="pill st-${stage}">${stage === "Verifying" ? "Verifying email" : stage}</span>
-        <span class="pill direct">${escapeHtml(camp?.name || x.strategy)}</span>${camp && camp.status !== "Active" && ["Scheduled", "Drafted"].includes(stage)
-          ? ` <span class="pill cs-${camp.status}" title="Approved mails of this campaign wait until it is Active again">${camp.status}: not sending</span>` : ""}</h3>
-      <div class="meta">${escapeHtml(x.what_they_make || "")}</div>
-      ${campRecipients(x)}${campTestHtml(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
-      ${x.mail_subject && stage !== "Accepted" && stage !== "Verifying" ? `<div class="subj">${escapeHtml(x.mail_subject)}</div><div class="text">${escapeHtml(x.mail_body || "")}</div>` : ""}
-      ${acts ? `<div class="acts">${acts}</div>` : ""}</div>`;
-  };
-  const drafted = leads.filter((x) => campStage(x) === "Drafted");
-  const top = tab === "mail" && drafted.length > 1
-    ? `<div class="bulk top"><button ${dis} onclick="campAct('approve', campStageLeads('mail'))">✅ Approve all ${drafted.length} campaign mails</button></div>` : "";
-  paint(view, top + (leads.map(card).join("") || '<div class="empty">No campaign mails here.</div>'));
-}
-// Home: the campaign's own counts. Each tile opens where those leads are.
-function campTiles() {
-  if (!C || !C.length) return "";
-  const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
-  for (const x of C) n[campStage(x)]++;
-  const tile = (stage, label, go) => `<button class="tile" onclick="${go}"><b>${n[stage]}</b><span>${label}</span></button>`;
-  const table = (stage) => `campGoStage('${stage}')`;
-  const cards = (t) => `viewKind.${t}='campaign';openTab('${t}')`;
-  return `<h2>${CAMPS.length > 1 ? "Campaigns (all together)" : "Campaign"}</h2>` + tile("New", "Not mailed yet", table("New")) + tile("Verifying", "Verifying email", cards("accepted")) +
-    tile("Accepted", "Accepted", cards("accepted")) + tile("Drafted", "Drafted", cards("mail")) + tile("Scheduled", "Scheduled", cards("scheduled")) +
-    (n.Sending ? tile("Sending", "Sending", cards("scheduled")) : "") + tile("Sent", "Sent, no reply", table("Sent")) +
-    tile("Replied", "Replied", table("Replied")) + tile("Bounced", "Bounced", table("Bounced")) +
-    tile("Rejected", "Rejected", "campGoStage('', true)");
 }
 // A load asked for while one is running would return the state from before a change just
 // made (an Approve click during the 45 s refresh), so it waits and then loads again.
@@ -1130,11 +1302,6 @@ function campGo(strategy, pane = "leads", stage = "", rejected = false) {
   if (tab !== "campaign") openTab("campaign"); else render();
 }
 function campPane(key) { if (campOpen && key !== "leads") closeCamp(); campView.tab = key; campImport = null; render(); }
-// From a Home tile: straight into the campaign when there is only one, else the list.
-function campGoStage(stage, rejected = false) {
-  const withLeads = CAMPS.filter((c) => C.some((x) => x.strategy === c.strategy));
-  if (withLeads.length === 1) campGo(withLeads[0].strategy, "leads", stage, rejected); else campGo(null);
-}
 function campStats(leads) {
   const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
   for (const x of leads) n[campStage(x)]++;
@@ -1166,33 +1333,14 @@ async function campCreate() {
     toast(`Campaign "${out.campaign.name}" created. Set it up, then import leads.`, "info");
   } catch (e) { campBusy = false; toast(`Could not create the campaign: ${e.message}`); render(); }
 }
-// The list of campaigns: one row each, with where its leads are and how its mails did.
+// The list of campaigns: the same table as on Home, plus the box to start a new one.
 function renderCampList(view) {
-  const c = S.counts || {};
-  const steamOut = (c.sent || 0) + (c.replied || 0) + (c.bounced || 0);
-  const cell = (v) => `<td class="num">${v}</td>`;
-  const steam = `<tr onclick="openTab('home')"><td class="studio">🎮 Steam games<div class="meta">Leads found by the Steam scan. Reviewed in the tabs above.</div></td>
-    <td><span class="pill cs-Active">Built in</span></td>${cell((c.passed || 0) + (c.accepted || 0) + (c.drafted || 0) + (c.scheduled || 0) + steamOut)}
-    ${cell(c.passed || 0)}${cell((c.verifying || 0) + (c.accepted || 0) + (c.drafted || 0))}${cell((c.scheduled || 0) + (c.sending || 0))}
-    ${cell(steamOut)}${cell(c.replied || 0)}${cell(pct(steamOut ? (c.replied || 0) / steamOut : null))}${cell(c.bounced || 0)}</tr>`;
-  const rows = CAMPS.map((camp) => {
-    const s = campStats(C.filter((x) => x.strategy === camp.strategy));
-    return `<tr onclick="campGo('${escapeHtml(camp.strategy)}')"><td class="studio">${escapeHtml(camp.name)}${camp.description
-      ? `<div class="meta">${escapeHtml(camp.description)}</div>` : ""}</td>
-      <td><span class="pill cs-${camp.status}">${camp.status}</span></td>${cell(s.leads)}${cell(s.todo)}${cell(s.working)}${cell(s.queued)}
-      ${cell(s.out)}${cell(s.replied)}${cell(pct(s.replyRate))}${cell(s.bounced)}</tr>`;
-  }).join("");
-  const html = `<div class="cbar">
-      <input type="text" id="campNewName" placeholder="New campaign name…" aria-label="New campaign name" maxlength="80"
+  const html = `<h2 class="sec">Campaigns</h2>${overviewTable(true)}
+    <div class="cbar" style="margin-top:16px"><input type="text" id="campNewName" placeholder="New campaign name" aria-label="New campaign name" maxlength="80"
         value="${escapeHtml(campNewName)}" oninput="campNewName=this.value" onkeydown="if(event.key==='Enter')campCreate()">
-      <button class="go" ${campBusy ? "disabled" : ""} onclick="campCreate()">＋ New campaign</button>
-      <span class="meta">${CAMPS.length} campaign${CAMPS.length === 1 ? "" : "s"}</span></div>
-    <div class="cwrap"><table class="ctable clist"><thead><tr><th>Campaign</th><th>Status</th><th>Leads</th><th>Not mailed</th>
-      <th>In progress</th><th>Scheduled</th><th>Sent</th><th>Replied</th><th>Reply rate</th><th>Bounced</th></tr></thead>
-      <tbody>${steam}${rows || '<tr><td colspan="10" class="empty">No campaigns yet. Name one above to start.</td></tr>'}</tbody></table></div>`;
+      <button class="go" ${campBusy ? "disabled" : ""} onclick="campCreate()">New campaign</button></div>
+    <p class="dim">Open a campaign to see its leads, import more, or change its templates and settings.</p>`;
   view.dataset.camp = "list";
-  const typing = document.activeElement?.id === "campNewName";
-  if (typing && view.querySelector(".clist")) return;   // do not repaint under the cursor
   paint(view, html);
 }
 function campHead(camp) {
@@ -1242,9 +1390,9 @@ function paneLeads(pane, camp) {
       ${campOptions("stage", "All mail stages", CAMP_STAGES.filter((s) => s !== "Rejected"))}
       ${filters.map(([f, values]) => campOptions(f.key, `Any ${f.label.toLowerCase()}`, values, [], true)).join("")}
       ${flags.length ? campOptions("flags", "Any flags or none", flags, [["none", "No flags"], ["any", "Has a flag"]]) : ""}
-      <button class="go" id="campAccept" onclick="campAcceptPicked()">✅ Accept selected</button>
+      <button class="go" id="campAccept" onclick="campAcceptPicked()">Accept selected</button>
       <button id="campRejectedToggle" onclick="setCampRejected(!campShowRejected)"></button>
-      <button onclick="campImportOpen()">⬆ Import leads</button>
+      <button onclick="campImportOpen()">Import leads</button>
       <span class="meta" id="campCount"></span>
     </div>
     <div class="cwrap"><table class="ctable"><thead><tr><th class="pick"><input type="checkbox" id="campAll" aria-label="Select all shown ${escapeHtml(L.noun)} that are not mailed yet"
@@ -1267,12 +1415,12 @@ function paintCampRows(force = false) {
   const what = campShowRejected ? "rejected" : noun;
   $("#campCount").textContent = campShown.length === pool ? `${pool} ${what}` : `${campShown.length} of ${pool} ${what}`;
   const toggle = $("#campRejectedToggle");
-  if (toggle) { toggle.textContent = campShowRejected ? `← Back to ${noun}` : `🗑 Rejected (${rejected})`; toggle.classList.toggle("go", campShowRejected); }
+  if (toggle) { toggle.textContent = campShowRejected ? `← Back to ${noun}` : `Rejected (${rejected})`; toggle.classList.toggle("go", campShowRejected); }
   const all = $("#campAll");
   if (all) all.hidden = campShowRejected;
   const picked = leads.filter((x) => campPicked.has(campKey(x)) && campStage(x) === "New").length;
   const accept = $("#campAccept");
-  if (accept) { accept.textContent = `✅ Accept selected (${picked})`; accept.disabled = campBusy || !picked; accept.hidden = campShowRejected; }
+  if (accept) { accept.textContent = `Accept selected (${picked})`; accept.disabled = campBusy || !picked; accept.hidden = campShowRejected; }
   const stageSelect = document.querySelector('select[aria-label="All mail stages"]');
   if (stageSelect && stageSelect.value !== campFilter.stage) stageSelect.value = campFilter.stage;
   document.querySelectorAll(".ctable th[data-k]").forEach((th) => {
@@ -1357,7 +1505,7 @@ function paneSequence(pane, camp) {
         <button class="go" onclick="campTplSave()" ${t.saving ? "disabled" : ""}>${t.saving ? "Saving…" : "Save templates"}</button></div></div>`;
     const cards = t.data.templates.map((m) => `<div class="ccard"><h3>Mail ${m.number} <span class="meta">${escapeHtml(m.when || "")}</span></h3>
       <div class="text">${escapeHtml(m.text)}</div></div>`).join("");
-    return `${intro}<div class="cbar"><button onclick="campTplEdit(true)">✏️ ${t.data.templates.length ? "Edit templates" : "Write the first template"}</button>
+    return `${intro}<div class="cbar"><button onclick="campTplEdit(true)">${t.data.templates.length ? "Edit templates" : "Write the first template"}</button>
       <span class="meta">${t.data.templates.length} template${t.data.templates.length === 1 ? "" : "s"}</span></div>
       ${cards || '<div class="empty">This campaign has no mail template yet. Leads cannot be drafted until it has one.</div>'}`;
   });
@@ -1605,35 +1753,35 @@ async function openCamp(key) {
   if (/^https?:\/\//i.test(lead.details_url || "")) { link.href = lead.details_url; link.hidden = false; } else link.hidden = true;
   const body = $("#cpanelBody");
   $("#cpanel").hidden = false;
-  if (!lead.details_key) {   // no write-up: show what the lead came with
+  body.innerHTML = '<div class="empty">Loading…</div>';
+  let html;
+  try { html = await leadWriteUp(lead); }
+  catch (e) { html = `<div class="empty">Could not load the details: ${escapeHtml(e.message)}</div>`; }
+  if (campOpen !== key) return;   // another row was opened while this one loaded
+  body.innerHTML = html;
+  body.scrollTop = 0;
+}
+// A lead's write-up as HTML; without one, what the lead came with.
+async function leadWriteUp(lead) {
+  if (!lead.details_key) {
     const camp = CAMPS.find((c) => c.strategy === lead.strategy);
     const rows = [["Email", lead.best_email], ["Website", lead.website], ...(camp?.config.fields || []).map((f) => [f.label, campVal(lead, f.key)]),
       ...Object.entries(lead.custom || {}).filter(([k]) => !(camp?.config.fields || []).some((f) => f.key === k))].filter(([, v]) => v !== "" && v != null);
-    body.innerHTML = `${lead.what_they_make ? `<p>${escapeHtml(lead.what_they_make)}</p>` : ""}<table><tbody>${rows.map(([k, v]) =>
+    return `${lead.what_they_make ? `<p>${escapeHtml(lead.what_they_make)}</p>` : ""}<table><tbody>${rows.map(([k, v]) =>
       `<tr><th>${escapeHtml(k)}</th><td>${mdInline(String(v))}</td></tr>`).join("")}</tbody></table>
       <p class="meta">No write-up yet. Research adds one when the lead is accepted.</p>`;
-    return;
   }
   const doc = `${lead.details_key}|${lead.researched_at || ""}`;   // research adds to the file
   if (!campDocs.has(doc)) {
-    body.innerHTML = '<div class="empty">Loading…</div>';
-    try {
-      const r = await fetch("/media/" + lead.details_key.split("/").map(encodeURIComponent).join("/"), { signal: AbortSignal.timeout(30000), cache: "no-store" });
-      if (!r.ok) throw new Error(r.status === 404 ? "the details file is missing" : r.status);
-      campDocs.set(doc, await r.text());
-    } catch (e) {
-      if (campOpen === key) body.innerHTML = `<div class="empty">Could not load the details: ${escapeHtml(e.message)}</div>`;
-      return;
-    }
+    const r = await fetch("/media/" + lead.details_key.split("/").map(encodeURIComponent).join("/"), { signal: AbortSignal.timeout(30000), cache: "no-store" });
+    if (!r.ok) throw new Error(r.status === 404 ? "the details file is missing" : r.status);
+    campDocs.set(doc, await r.text());
   }
-  if (campOpen !== key) return;   // another row was opened while this one loaded
-  body.innerHTML = mdHtml(campDocs.get(doc));
-  body.scrollTop = 0;
+  return mdHtml(campDocs.get(doc));
 }
 function closeCamp() { campOpen = null; $("#cpanel").hidden = true; paintCampRows(); }
 function campStep(d) {
-  // in a review tab the arrows walk that tab's campaign cards; in the table, the rows shown
-  const list = campMode() ? campStageSorted() : campShown;
+  const list = campShown;
   const i = list.findIndex((x) => campKey(x) === campOpen);
   const next = list[i + d];
   if (i >= 0 && next) openCamp(campKey(next));
@@ -1735,7 +1883,7 @@ function replyCheckLine() {
   if (!replyCheck.finished_at) return `<div class="check" role="status">No reply check has run yet.</div>`;
   const ok = replyCheck.conclusion === "success";
   const how = ok ? "finished" : replyCheck.conclusion === "cancelled" ? "was cancelled" : "failed";
-  const link = replyCheck.url ? ` <a href="${escapeHtml(replyCheck.url)}" target="_blank" rel="noopener">details 🔗</a>` : "";
+  const link = replyCheck.url ? ` <a href="${escapeHtml(replyCheck.url)}" target="_blank" rel="noopener">details</a>` : "";
   return `<div class="check ${ok ? "idle" : "bad"}" role="status"><span class="dot"></span>No reply check running. Last one ${how} ${escapeHtml(fmtShort(replyCheck.finished_at))} (${escapeHtml(minutesAgo(replyCheck.finished_at))}).${ok ? "" : link}${
     replyCheckError ? ` <span class="stale">${escapeHtml(replyCheckError)}</span>` : ""}</div>`;
 }
@@ -1787,7 +1935,7 @@ function reviewPill(c) {
   if (state === "new_activity") return '<span class="pill rv-new">New since review</span>';
   if (state === "follow_up_due") return `<span class="pill rv-due">Follow-up due ${escapeHtml(r.follow_up_after || "")}</span>`;
   const label = r.decision === "follow_up" ? `Follow up ${r.follow_up_after || ""}` : REVIEW_DECISION_LABEL[r.decision] || r.decision;
-  return `<span class="pill rv-ok">✓ Reviewed · ${escapeHtml(label)}</span>`;
+  return `<span class="pill rv-ok">Reviewed · ${escapeHtml(label)}</span>`;
 }
 // What was decided for this thread, when, and the note. Read-only: reviews are recorded by
 // the AI through the review_conversation(s) action, not typed here.
@@ -1797,13 +1945,25 @@ function reviewBox(c) {
                     : reviewPill(c);
   return `<div class="review"><div class="meta">Review: ${current}</div></div>`;
 }
-function showReply(appid) { openReply = appid; oursOpen = false; renderedHTML = null; render(); globalThis.scrollTo?.(0, 0); }
-function closeReply() { openReply = null; renderedHTML = null; render(); }
+let replyShow = "unread";      // unread | all: which conversations the list shows
+function replyRepaint() { renderedHTML = null; render(); }
+function showReply(appid) { openReply = appid; detailOpen = true; oursOpen = false; replyRepaint(); }
+function closeReply() { openReply = null; detailOpen = false; replyRepaint(); }
+function setReplyShow(show) { replyShow = show; openReply = null; detailOpen = false; replyRepaint(); }
+// The conversation on the right: the one picked, else the first of the list.
+const currentReply = (shown) => (openReply != null && R.find((x) => x.appid === openReply)) || shown[0] || null;
+function stepReply(d) {
+  const shown = shownReplies(), now = currentReply(shown), next = shown[shown.findIndex((x) => x.appid === now?.appid) + d];
+  if (next) { openReply = next.appid; oursOpen = false; replyRepaint(); showRow(); }
+}
 async function markConversationRead(appid) {
+  const shown = shownReplies(), at = shown.findIndex((x) => x.appid === appid);
   if (await api("mark_conversation_read", { appid })) {
     const c = R.find((x) => x.appid === appid);
     if (c) { for (const m of c.messages) if (m.direction !== "out" && m.status === "unread") m.status = "read";
              c.status = convStatus(c); c.unread = 0; }
+    // in the unread list it leaves, so the next one takes its place
+    if (replyShow === "unread" && !replyQuery.trim() && at >= 0) openReply = (shown[at + 1] || shown[at - 1])?.appid ?? null;
     toast("Marked as read. Your mailbox shows it as read within a minute or two.", "info");
   }
   renderedHTML = null; render();
@@ -1833,38 +1993,23 @@ function renderReplies(view) {
     paint(view, `<div class="empty">${escapeHtml(repliesError || "Loading replies…")}</div>`);
     return;
   }
-  const c = openReply != null && R.find((x) => x.appid === openReply);
-  if (c) {
-    const status = convStatus(c);
-    const pill = `<span class="pill ${status}">${STATUS_LABEL[status]}</span>`;
-    const unread = c.messages.some((m) => m.direction !== "out" && m.status === "unread");
-    paint(view, `
-      <div class="bulk top"><button onclick="closeReply()">← Back to replies</button></div>
-      <div class="card">
-        <div class="rhead"><h2>${escapeHtml(c.game_name || String(c.appid))}</h2>${unread
-          ? `<button class="markread" ${writeBusy ? "disabled" : ""} onclick="markConversationRead(${c.appid})">✓ Mark as read</button>` : ""}</div>
-        <div class="meta">${pill} · ${c.messages.length} message${c.messages.length === 1 ? "" : "s"} after your pitch ·
-          ${c.kind === "direct" ? directTag(c) : `<a href="https://store.steampowered.com/app/${c.appid}/" target="_blank" rel="noopener">Steam page 🔗</a>`}</div>
-        ${c.kind === "direct" ? "" : socialsHtml(c.appid)}
-        ${reviewBox(c)}
-        <details class="rmsg mine ours" ${oursOpen ? "open" : ""} ontoggle="oursOpen=this.open"><summary><h3>Your pitch</h3>
-          <span class="hdr">From ${escapeHtml(c.mailbox)} · ${escapeHtml(fmtLong(c.our_sent_at))}</span></summary>
-          <div class="hdr">${escapeHtml(c.our_subject || "")}</div>
-          <div class="text">${escapeHtml(c.our_body || "(your original mail was not found in Sent)")}</div></details>
-        ${c.messages.map((m) => messageHtml(c, m)).join("")}
-      </div>`);
-    return;
-  }
-  openReply = null;
-  // Typing in the search box repaints only the list (paintReplyRows); a full repaint here
-  // (new data, another sort) puts the cursor back where it was.
-  const box = document.activeElement, typing = box && box.id === "replySearch";
-  const caret = typing ? box.selectionStart : null;
-  paint(view, replyListHtml());
-  if (typing) {
-    const again = $("#replySearch");
-    if (again && document.activeElement !== again) { again.focus?.(); again.setSelectionRange?.(caret, caret); }
-  }
+  paint(view, replyPageHtml(shownReplies()));
+}
+function replyDetailHtml(c) {
+  if (!c) return ["", ""];
+  const status = convStatus(c);
+  const unread = c.messages.some((m) => m.direction !== "out" && m.status === "unread");
+  return [`<h2>${escapeHtml(c.game_name || String(c.appid))}</h2>
+    <div class="sub"><span class="pill ${status}">${STATUS_LABEL[status]}</span> · ${c.messages.length} message${c.messages.length === 1 ? "" : "s"} after your pitch · ${
+      c.kind === "direct" ? directTag(c) : `<a href="https://store.steampowered.com/app/${c.appid}/" target="_blank" rel="noopener">Steam page</a>`} · came to ${escapeHtml(c.mailbox)}</div>
+    ${c.kind === "direct" ? "" : socialsHtml(c.appid)}
+    ${reviewBox(c)}
+    <details class="rmsg mine ours" ${oursOpen ? "open" : ""} ontoggle="oursOpen=this.open"><summary><h3>Your pitch</h3>
+      <span class="hdr">From ${escapeHtml(c.mailbox)} · ${escapeHtml(fmtLong(c.our_sent_at))}</span></summary>
+      <div class="hdr">${escapeHtml(c.our_subject || "")}</div>
+      <div class="text">${escapeHtml(c.our_body || "(your original mail was not found in Sent)")}</div></details>
+    ${c.messages.map((m) => messageHtml(c, m)).join("")}`,
+    unread ? `<button class="btn go" ${writeBusy ? "disabled" : ""} onclick="markConversationRead(${c.appid})">Mark as read</button>` : ""];
 }
 // Search: every word must appear somewhere in the conversation (game or studio, campaign,
 // people and addresses, mailbox, subjects, the messages after the pitch, review note). The
@@ -1877,58 +2022,70 @@ function replyText(c) {
 }
 function shownReplies() {
   const words = replyQuery.toLowerCase().split(/\s+/).filter(Boolean);
-  const list = sortedReplies();
+  const list = sortedReplies().filter((c) => source === "all" || (source === "campaign") === (c.kind === "direct"));
+  // a search looks through every conversation, read or not
+  if (!words.length && replyShow === "unread") return list.filter((c) => convStatus(c) === "unread");
   return words.length ? list.filter((c) => { const text = replyText(c); return words.every((w) => text.includes(w)); }) : list;
 }
 function replyCountText(shown) {
   const unread = shown.filter((x) => convStatus(x) === "unread").length;
   const toReview = shown.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
-  const total = shown.length === R.length ? `${R.length} conversation${R.length === 1 ? "" : "s"}`
-    : `${shown.length} of ${R.length} conversations match`;
+  const total = replyQuery.trim() ? `${shown.length} of ${R.length} conversations match` : `${shown.length} conversation${shown.length === 1 ? "" : "s"}`;
   return `${total} · ${unread} unread · ${toReview} to review`;
 }
 function replyRowsHtml(shown) {
   if (!R.length) return '<div class="empty">No replies yet.</div>';
-  if (!shown.length) return '<div class="empty">No conversation matches that search.</div>';
-  return `<div class="rlist">${shown.map((x) => {
+  if (!shown.length) return `<div class="empty">${replyQuery.trim() ? "No conversation matches that search." : replyShow === "unread" ? "No unread replies." : "Nothing here."}</div>`;
+  const now = currentReply(shown);
+  return shown.map((x) => {
     const status = convStatus(x), last = x.messages.at(-1) || {};
     const lastWho = last.direction === "out" ? "You" : (last.from_name || last.from_addr || "");
     return `
-    <button class="ritem ${status}" onclick="showReply(${x.appid})">
-      <div class="top"><span class="pill ${status}">${STATUS_LABEL[status]}</span>${reviewPill(x)}
-        <span class="game">${escapeHtml(x.game_name || String(x.appid))}</span>${x.kind === "direct"
-          ? ` <span class="pill direct">✉️ ${escapeHtml(x.campaign || "Direct")}</span>` : ""}
-        <span class="count">· ${x.messages.length} message${x.messages.length === 1 ? "" : "s"}</span>
+    <button class="row ritem ${status} ${x === now ? "on" : ""}" onclick="showReply(${x.appid})">
+      <div class="top">${status === "unread" ? '<span class="dot">●</span>' : ""}<span class="game">${escapeHtml(x.game_name || String(x.appid))}</span>
         <span class="when">${escapeHtml(fmtShort(last.received_at))}</span></div>
       <div class="snip">${escapeHtml(lastWho)}: ${escapeHtml((last.body || "").replace(/\s+/g, " ").slice(0, 160))}</div>
-    </button>`; }).join("")}</div>`;
+      <div class="state"><span class="pill ${status}">${STATUS_LABEL[status]}</span>${reviewPill(x)}</div>
+    </button>`; }).join("");
 }
-function replyListHtml() {
-  const checking = replyCheckRunning(), shown = shownReplies();
-  const bar = `<input type="search" id="replySearch" class="rsearch" placeholder="Search replies: studio, person, address, text…"
-    aria-label="Search replies" value="${escapeHtml(replyQuery)}" oninput="setReplyQuery(this.value)"><div class="bulk top">${
-    sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<button ${checking || writeBusy ? "disabled" : ""} ${
-    checking ? 'data-unavailable title="A reply check is already running"' : ""} onclick="refreshReplies()">${
-    checking ? "⏳ Reply check running…" : "🔄 Refresh replies"}</button></div>${replyCheckLine()}`;
-  return `${bar}${repliesError ? `<p>${escapeHtml(repliesError)}</p>` : ""}
-    <p class="meta" id="replyCount">${escapeHtml(replyCountText(shown))}</p>
-    <div id="replyRows">${replyRowsHtml(shown)}</div>`;
+function replyDetHtml(shown) {
+  const c = currentReply(shown), [body, acts] = replyDetailHtml(c);
+  return `<div class="scroll" data-keep="reply${c ? c.appid : ""}"><div class="in"><button class="btn back" onclick="closeReply()">Back to replies</button>${body}</div></div><div class="acts">${acts}</div>`;
 }
-// The search box itself is left alone while typing: only the count and the rows change.
+function replyPageHtml(shown) {
+  const checking = replyCheckRunning();
+  const unread = R.filter((c) => convStatus(c) === "unread"), pool = replyShow === "unread" ? unread : R;
+  const direct = pool.filter((c) => c.kind === "direct").length;
+  return `<div class="bar">${seg([["all", "All", pool.length], ["steam", "Steam", pool.length - direct], ["campaign", "Campaign", direct]], source, "setReplySource")}
+      <input type="search" id="replySearch" class="rsearch" placeholder="Search all replies"
+        aria-label="Search replies" value="${escapeHtml(replyQuery)}" oninput="setReplyQuery(this.value)">
+      <label class="sortpick">Show <select onchange="setReplyShow(this.value)"><option value="unread"${replyShow === "unread" ? " selected" : ""}>Unread ${unread.length}</option><option value="all"${
+        replyShow === "all" ? " selected" : ""}>Everything ${R.length}</option></select></label>${
+      sortSelect(REPLY_SORTS, replySort, "setReplySort(this.value)")}<span class="end"><button class="btn" ${checking || writeBusy ? "disabled" : ""} ${
+      checking ? 'data-unavailable title="A reply check is already running"' : ""} onclick="refreshReplies()">${
+      checking ? "Reply check running…" : "Refresh replies"}</button></span></div>
+    <div class="replybar">${replyCheckLine()}${repliesError ? `<p class="warnc">${escapeHtml(repliesError)}</p>` : ""}<p class="meta" id="replyCount">${escapeHtml(replyCountText(shown))}</p></div>
+    <div class="split ${detailOpen ? "open" : ""}"><div class="list" id="replyRows" data-keep="replies|${source}|${replyShow}">${replyRowsHtml(shown)}</div>
+      <div class="det" id="replyDetail">${replyDetHtml(shown)}</div></div>`;
+}
+function setReplySource(src) { source = src; openReply = null; detailOpen = false; replyRepaint(); }
+// The search box itself is left alone while typing: only the count, the rows and the open one change.
 function setReplyQuery(value) {
   replyQuery = String(value ?? "");
-  if (tab !== "replies" || openReply != null || R === null) return;
-  const shown = shownReplies(), count = $("#replyCount"), rows = $("#replyRows");
-  if (!count || !rows) { renderedHTML = null; render(); return; }
+  openReply = null;
+  if (tab !== "replies" || R === null) return;
+  const shown = shownReplies(), count = $("#replyCount"), rows = $("#replyRows"), detail = $("#replyDetail");
+  if (!count || !rows || !detail) { replyRepaint(); return; }
   count.textContent = replyCountText(shown);
   rows.innerHTML = replyRowsHtml(shown);
-  renderedHTML = replyListHtml();      // what a full repaint would draw: the next refresh changes nothing
+  detail.innerHTML = replyDetHtml(shown);
+  renderedHTML = replyPageHtml(shown);      // what a full repaint would draw: the next refresh changes nothing
 }
 
 // A hand-sent direct outreach mail (not a Steam lead): campaign, who it went to, no Steam page.
 function directTag(c) {
   const who = [c.contact, c.outreach_email].filter(Boolean).map(escapeHtml).join(" · ");
-  return `<span class="pill direct">✉️ Direct · ${escapeHtml(c.campaign || "outreach")}</span>${who ? ` · to ${who}` : ""}`;
+  return `<span class="pill direct">${escapeHtml(c.campaign || "outreach")}</span>${who ? ` · to ${who}` : ""}`;
 }
 
 function imageURL(folder, name, thumbnail = false) {
@@ -1952,7 +2109,7 @@ function imageFailed(image) {
   render();
 }
 function retryMedia() {
-  const card = Q[tab]?.[idx[tab]];
+  const card = Q?.[tab] && pickedCard();
   if (card) { imageRetry++; invalidateMedia(); render(); }
 }
 
@@ -1964,37 +2121,40 @@ function metaHtml(appid, m) {
   const dev = meta.split("·")[0].trim();
   const n = S.devGames?.[appid];
   if (n == null || !dev || dev === "—") return escapeHtml(dev);
-  const badge = `<span class="devcount" title="Games this developer has on Steam, including this one (demos and DLC not counted)">🎮 ${n} game${n === 1 ? "" : "s"}</span>`;
+  const badge = `<span class="devcount" title="Games this developer has on Steam, including this one (demos and DLC not counted)">${n} game${n === 1 ? "" : "s"}</span>`;
   return escapeHtml(dev) + badge;
 }
 
 // studio socials saved by MCP research, as small link chips (only links that were found)
-const SOCIAL_ICONS = { X: '𝕏', LinkedIn: 'in', Instagram: '📷', TikTok: '🎵', Discord: '💬', Website: '🌐' };
+const SOCIAL_NAMES = ['X', 'LinkedIn', 'Instagram', 'TikTok', 'Discord', 'Website'];
 function socialsHtml(appid) {
   const links = S.socials?.[appid];
   if (!links) return '';
-  return `<div class="socials">${Object.entries(SOCIAL_ICONS).filter(([k]) => links[k]).map(([k, icon]) =>
-    `<a class="social" href="${escapeHtml(links[k])}" target="_blank" rel="noopener" title="${escapeHtml(links[k])}">${icon} ${k}</a>`).join('')}</div>`;
+  return `<div class="socials">${SOCIAL_NAMES.filter((k) => links[k]).map((k) =>
+    `<a class="social" href="${escapeHtml(links[k])}" target="_blank" rel="noopener" title="${escapeHtml(links[k])}">${k}</a>`).join('')}</div>`;
 }
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+// Moves through the open list; it stops at both ends.
 function move(d) {
-  const n = Q[tab]?.length;
-  if (!n) return;
-  idx[tab] = (idx[tab] + d + n) % n;
+  const items = shownItems(), now = pickedItem(items);
+  const next = now && items[idx[tab] + d];
+  if (!next) return;
+  picked[tab] = next.key; idx[tab] += d;
   shot = 0; armed = null; showAll = false;
-  render();
+  render(); showRow();
 }
+function showRow() { document.querySelector(".list .on")?.scrollIntoView?.({ block: "nearest" }); }
 
 // Persist intent before advancing. Serialize writes, not user navigation.
 async function doAct(action) {
   if (bulkBusy || (writeBusy && !pendingCards.size)) return;
-  const card = Q[tab]?.[idx[tab]];
+  const card = Q[tab] && pickedCard();
   if (!card || pendingCards.has(card.appid) || failed.some(item => item[1].appid === card.appid)) return;
   if (action === 'accept' && noMail.has(card.appid)) {   // refused before any request
-    toast(`Can't accept ${manifests.get(card.folder)?.name || card.appid}: it has no email.`);
+    toast(`Can't accept ${manifests.get(card.folder)?.name || steamName(card)}: it has no email.`);
     return;
   }
   const entry = [action, { appid: card.appid }, 'Queued for saving'];
@@ -2035,17 +2195,38 @@ async function doAct(action) {
   cardWrites = saving.catch(e => { console.error(e); });
   return saving;
 }
+// Drafts: schedules every draft shown (the Steam/Campaign choice and the search apply).
 async function approveAll() {
-  if (writeBusy || bulkBusy || pendingCards.size || failed.length) return;
-  const ids = Q.mail.map((c) => c.appid);
-  if (await api("approve_all", { appids: ids })) await load();
+  if (writeBusy || bulkBusy || campBusy || pendingCards.size || failed.length) return;
+  if (armed !== "approveAll") { armed = "approveAll"; render(); return; }
+  armed = null;
+  const items = shownItems(), ids = items.filter((i) => i.card && cardReady(i.card)).map((i) => i.card.appid);
+  const leads = items.filter((i) => i.lead).map((i) => i.lead);
+  if (ids.length && !await api("approve_all", { appids: ids })) return;
+  if (leads.length) await campAct("approve", leads);
+  else toast(`${ids.length} scheduled`, "info");
+  if (ids.length) await load({ background: true });
 }
+// New: accept every campaign lead shown, or reject every one marked not worth mailing.
+async function acceptLeads() {
+  if (campBusy) return;
+  if (armed !== "acceptLeads") { armed = "acceptLeads"; render(); return; }
+  armed = null;
+  await campAct("accept", shownItems().map((i) => i.lead).filter((x) => x && !campHeld(x)));
+}
+async function rejectOut() {
+  if (campBusy) return;
+  if (armed !== "rejectOut") { armed = "rejectOut"; render(); return; }
+  armed = null;
+  await campAct("reject", shownItems().map((i) => i.lead).filter((x) => x && campOut(x)));
+}
+async function refreshAll() { await Promise.all([load(), loadCampaign()]); }
 let bulkBusy = false, bulkDone = 0, bulkTotal = 0, bulkLabel = '';
 // Flagged: two-tap Delete all. Cards leave only after server confirmation.
 async function deleteAll() {
   if (bulkBusy || writeBusy || pendingCards.size || failed.length) return;
   if (armed !== "deleteAll") { armed = "deleteAll"; render(); return; }
-  const ids = Q.flagged.map((c) => c.appid);
+  const ids = shownItems().map((i) => i.card.appid);
   bulkBusy = true; bulkDone = 0; bulkTotal = ids.length; bulkLabel = 'Deleting'; armed = null;
   try {
     for (let i = 0; i < ids.length; i += 10000) {
@@ -2068,8 +2249,9 @@ const ACCEPT_BATCH = 10;
 async function acceptAll() {
   if (bulkBusy || writeBusy || pendingCards.size || failed.length) return;
   if (armed !== "acceptAll") { armed = "acceptAll"; render(); return; }
-  const ids = Q.passed.filter(c => !noMail.has(c.appid)).map(c => c.appid);
-  const skipped = Q.passed.length - ids.length;
+  const shownCards = shownItems().map((i) => i.card);
+  const ids = shownCards.filter(c => !noMail.has(c.appid)).map(c => c.appid);
+  const skipped = shownCards.length - ids.length;
   bulkBusy = true; bulkDone = 0; bulkTotal = ids.length; bulkLabel = 'Accepting'; armed = null;
   let accepted = 0; const refused = [];
   try {
@@ -2100,13 +2282,13 @@ document.addEventListener("touchstart", (e) => {
   tx = e.changedTouches[0].clientX; ty = e.changedTouches[0].clientY;
 }, { passive: true });
 document.addEventListener("touchend", (e) => {
-  if (tx === null || !Q || !Q[tab]?.length || campMode()) return;
+  if (tx === null || !Q || !detailOpen || ["home", "campaign"].includes(tab)) return;
   const dx = e.changedTouches[0].clientX - tx;
   const dy = e.changedTouches[0].clientY - ty;
   tx = null;
   if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy)) return;   // tap or scroll
-  if (e.target.closest(".thumbs")) return;                        // that strip scrolls sideways
-  move(dx < 0 ? 1 : -1);
+  if (e.target.closest(".thumbs, .tw, .seg, .md, input")) return;   // these scroll sideways
+  (tab === "replies" ? stepReply : move)(dx < 0 ? 1 : -1);
 }, { passive: true });
 
 // ---- email verification after Accept ----
@@ -2179,10 +2361,10 @@ if (verifyWatch.size) { verifyStarted = Date.now(); scheduleVerifyPoll(1000); }
 
 // ---- tabs + keyboard ----
 document.querySelectorAll(".tab").forEach((b) =>
-  b.addEventListener("click", () => { tab = b.dataset.tab; shot = 0; armed = null; showAll = false; render(); }));
+  b.addEventListener("click", () => openTab(b.dataset.tab)));
 document.addEventListener("keydown", (e) => {
-  if (tab === "replies" && openReply && e.key === "Escape") { closeReply(); return; }
-  if ((tab === "campaign" || campMode()) && campOpen) {
+  if (e.ctrlKey || e.metaKey || e.altKey || $("#verifyDialog")?.open) return;   // browser shortcuts like Ctrl+R
+  if (tab === "campaign" && campOpen) {
     if (e.key === "Escape") { closeCamp(); return; }
     if (!/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) {
       if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); campStep(-1); return; }
@@ -2190,20 +2372,21 @@ document.addEventListener("keydown", (e) => {
     }
   }
   if (/^(SELECT|INPUT|TEXTAREA)$/.test(e.target?.tagName || "")) return;   // typing / picking a sort
-  if (!Q || !Q[tab]?.length || campMode()) return;   // campaign cards have their own buttons
+  if (!Q || tab === "home" || tab === "campaign") return;
+  const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
+  if (step) { e.preventDefault?.(); if (tab === "replies") stepReply(step); else move(step); return; }
+  if (tab === "replies" || !pickedCard()) return;      // the letter keys act on Steam games only
   const key = e.key.toLowerCase();
-  if (e.key === "ArrowLeft") move(-1);
-  else if (e.key === "ArrowRight") move(1);
-  else if (key === "a") { const action = { pending: "triage_pass", passed: "accept", flagged: "pass", mail: "approve" }[tab]; if (action) doAct(action); }
+  if (key === "a") { const action = { pending: "triage_pass", passed: "accept", flagged: "pass", mail: "approve" }[tab]; if (action && cardReady(pickedCard())) doAct(action); }
   else if (key === "f" && tab === "passed") doAct("flag");
-  else if (key === "r" && tab !== "passed") doAct("reject");
+  else if (key === "r" && ["pending", "flagged", "accepted", "scheduled", "mail"].includes(tab)) doAct("reject");
 });
 
 load();
 loadCampaign();   // campaign counts for Home and the review tabs
 // Campaign leads change while a verify or send run works, so they are re-read on their own timer.
 if (typeof setInterval === "function") setInterval(() => {
-  if (!campBusy && !campLoading && document.visibilityState === "visible") loadCampaign();
+  if (!campBusy && !campLoading && !armed && document.visibilityState === "visible") loadCampaign();
 }, 45000);
 
 // ---- auto refresh ----

@@ -156,6 +156,8 @@ export const VIEW_SQL = {
   socials: "SELECT appid, Socials_Data FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Drafted','Scheduled','Sent','Replied') AND coalesce(Socials_Data,'') NOT IN ('','{}') ORDER BY appid",
   // Replies tab badge: replies still unread in their mailbox (and not marked read here)
   repliesUnread: "SELECT count(DISTINCT appid) FROM mail_replies WHERE status='unread' AND coalesce(direction,'in')='in'",
+  // names for the lists: a game can be listed before its screenshots (and their manifest) exist
+  names: "SELECT appid, game_name FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Verifying','Accepted','Drafted','Scheduled') AND coalesce(game_name,'')<>'' ORDER BY appid",
   // when each game in a card view joined the database, for the "Date added" sort
   added: "SELECT appid, added_at FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Scheduled') AND added_at IS NOT NULL ORDER BY appid",
 };
@@ -273,10 +275,11 @@ async function state(env) {
       [VIEW_SQL.scheduledGames],
       [VIEW_SQL.socials],
       [VIEW_SQL.added],
+      [VIEW_SQL.names],
       ...testStatements(true),
     ]),
   ]);
-  const [pending, passed, flagged, noMail, drafted, counts, reviews, issues, verifying, senders, releases, devGames, bounced, accepted, repliesUnread, scheduledGames, socials, added, tests, testPause] = db;
+  const [pending, passed, flagged, noMail, drafted, counts, reviews, issues, verifying, senders, releases, devGames, bounced, accepted, repliesUnread, scheduledGames, socials, added, names, tests, testPause] = db;
   const ids = rows => rows.map(r => Number(r[0]));
   const home = { ...homeCounts(counts), bounced: Number(bounced?.[0]?.[0]) || 0 };
   return {
@@ -290,6 +293,7 @@ async function state(env) {
     verifying: ids(verifying),
     releases: Object.fromEntries((releases || []).map(([appid, date]) => [Number(appid), String(date)])),
     devGames: Object.fromEntries((devGames || []).map(([appid, n]) => [Number(appid), Number(n)])),
+    names: Object.fromEntries((names || []).map(([appid, name]) => [Number(appid), String(name)])),
     added: Object.fromEntries((added || []).map(([appid, at]) => [Number(appid), String(at)])),
     issues: Object.fromEntries(issues.map(([appid, raw, game]) => [Number(appid), { ...parseIssue(raw), game: game ?? null }])),
     mail: drafted.map((r) => ({ appid: Number(r[0]), emails: r[1] || "" })),
