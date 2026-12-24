@@ -474,7 +474,7 @@ def read_mailbox(user, password, *, connect=_imap):
         folders = _folders(imap)
         for address in [a for a, r in active.items() if r["status"] == "sending"]:
             # An earlier run stopped mid-send. Sent on Gmail means it left; otherwise send it again.
-            if _now() - _time(active[address]["status_at"]) < timedelta(minutes=2):
+            if _now() - _time(active[address]["status_at"]) < timedelta(minutes=10):
                 continue
             left = _search(imap, folders["\\Sent"], "HEADER", "Message-ID", f'"{active[address]["message_id"]}"')
             if left:
@@ -564,7 +564,10 @@ def run(budget=3600, *, sleep=time.sleep, finish=_finish_leads):
             break
         while waiting and time.monotonic() < deadline:
             sleep(30)
-            check(user, password)
+            try:
+                check(user, password)
+            except (OSError, imaplib.IMAP4.error) as exc:
+                print(f"::warning::The test mailbox could not be read, trying again: {exc}"[:300])
             waiting = _rows("status IN ('sending','waiting')")
         failed = finish() or failed
         if not _rows("status='queued'") or paused():
@@ -574,23 +577,24 @@ def run(budget=3600, *, sleep=time.sleep, finish=_finish_leads):
 
 def needs_run():
     """True when verify.yml has work nobody started: test mails held back by a pause, or a lead
-    left in Verifying although nothing is pending for it any more."""
+    in Verifying with no test pending for any of its addresses (two leads can share one test,
+    so the addresses are compared, not the lead the test was queued for)."""
     if _rows("status='queued'") and not paused():
         return True
     if _rows("status='sending' AND status_at<=?", _text(_now() - timedelta(minutes=30))):
         return True
+    leads = {}
     with closing(pipeline._ro()) as conn:
-        keys = {str(r[0]) for r in conn.execute("SELECT appid FROM scrape_tracker WHERE Mail_status='Verifying'").fetchall()}
-        if pipeline._table_exists(conn, "research_campaign"):
-            keys |= {f"{r[0]}:{r[1]}" for r in conn.execute(
-                "SELECT strategy, id FROM research_campaign WHERE mail_status='Verifying'").fetchall()}
-    if not keys:
-        return False
-    old, tests = _text(_now() - timedelta(minutes=30)), {}
-    for row in _rows("batch IS NOT NULL"):
-        tests.setdefault(row["batch"], []).append(row)
-    return any(k in tests and all(r["status"] not in PENDING and r["status_at"] <= old for r in tests[k])
-               for k in keys)
+        for appid, raw in conn.execute(
+                "SELECT appid, emails FROM scrape_tracker WHERE Mail_status='Verifying'").fetchall():
+            leads[str(appid)] = {_key(raw)}
+        if pipeline._table_exists(conn, "research_campaign_email"):
+            for strategy, lead, address in conn.execute(
+                    "SELECT c.strategy, c.id, e.email FROM research_campaign c JOIN research_campaign_email e "
+                    "ON e.strategy=c.strategy AND e.id=c.id WHERE c.mail_status='Verifying'").fetchall():
+                leads.setdefault(f"{strategy}:{lead}", set()).add(_key(address))
+    pending = {r["email"] for r in _rows(f"status IN ({','.join('?' * len(PENDING))})", *PENDING)} if leads else set()
+    return any(not addresses & pending for addresses in leads.values())
 
 
 def watch():
@@ -599,7 +603,11 @@ def watch():
         return 0
     if _rows("status IN ('sending','waiting','delayed') OR (status='ok' AND sent_at>=?)",
              _text(_now() - timedelta(days=WATCH_DAYS + 1))):
-        check(*login())
+        try:
+            check(*login())
+        except (OSError, imaplib.IMAP4.error) as exc:
+            # The mailbox is down, not the reply watch: nothing is settled, the next check reads on.
+            pause(10, f"the test mailbox could not be read: {exc}")
     counts = {}
     for row in _rows(f"status IN ({','.join('?' * len(PENDING))})", *PENDING):
         counts[row["status"]] = counts.get(row["status"], 0) + 1

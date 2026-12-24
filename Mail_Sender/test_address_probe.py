@@ -308,6 +308,8 @@ class Sending(ProbeCase):
         self.box.mails.append(sent)
         self.assertEqual(self.send(), 0)
         self.check(3)
+        self.assertEqual(self.state("a@x.co"), "sending")     # maybe still being sent
+        self.check(10)
         self.assertEqual(len(self.box.mails), 1)
         self.assertIn(self.state("a@x.co"), ("waiting", "ok"))
 
@@ -327,15 +329,30 @@ class Sending(ProbeCase):
             self.assertEqual(probe.run(sleep=later, finish=lambda: finished.append(1) or False), 0)
         self.assertEqual((self.state("a@x.co"), finished), ("ok", [1]))
 
-    def test_a_lead_left_in_verifying_after_its_test_finished_asks_for_a_run(self):
+    def test_a_lead_nobody_is_working_on_asks_for_a_run_even_when_its_test_was_another_leads(self):
         self.lead(1, [("a@x.co", "Company")], "Verifying")
-        probe.queue("a@x.co", "catch-all", "strategy18:1")
+        self.lead(2, [("a@x.co", "Company")], "Verifying")
+        self.verify({"a@x.co": CATCH_ALL})
         self.send()
-        self.check(6)
+        self.assertFalse(probe.needs_run())             # its test is out
         with closing(pipeline._rw()) as conn:
-            conn.execute("UPDATE address_tests SET status_at='2020-01-01 00:00:00'")
+            conn.execute("UPDATE research_campaign SET mail_status='Rejected' WHERE id=1")
             conn.commit()
+        self.assertFalse(probe.needs_run())
+        self.check(6)
         self.assertTrue(probe.needs_run())
+        self.verify({})
+        self.assertEqual(self.row(2, "mail_status"), ("Accepted",))
+        self.assertFalse(probe.needs_run())
+
+    def test_a_mailbox_that_cannot_be_read_settles_nothing_and_does_not_fail_the_reply_watch(self):
+        probe.queue("a@x.co", "catch-all")
+        self.send()
+        self.clock += timedelta(minutes=30)
+        with patch.object(probe, "read_mailbox", side_effect=probe.imaplib.IMAP4.error("no")):
+            self.assertEqual(probe.watch(), 0)
+        self.assertEqual(self.state("a@x.co"), "waiting")
+        self.assertTrue(probe.paused())
 
 
 class Classify(unittest.TestCase):
