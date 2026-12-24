@@ -169,3 +169,19 @@ test('reject keeps a reason (given, or what research said) and restore clears it
   await campaignAct({}, { action: 'accept', leads: [lead(1)], reason: 'x' }, sql, { dispatch: ok });
   assert.equal(reason(1).reject_reason, null);
 });
+
+test('mail_anyway puts a lead research advised against back in the flow, and nothing else', async () => {
+  const { sql, add, status, db } = fixture();
+  const no = { research_verdict: 'do_not_send', research_note: 'Closed', researched_at: '2026-12-01 10:00:00' };
+  add(1, no); add(2, { ...no, mail_status: 'Accepted', to_email: 'hi@s2.test' }); add(3, { ...no, mail_status: 'Sent' }); add(4); add(5, { mail_status: 'Accepted', research_verdict: 'ok' });
+  const verdict = id => db.prepare('SELECT research_verdict v, research_note n FROM research_campaign WHERE id=?').get(id);
+  const act = dispatch => campaignAct({}, { action: 'mail_anyway', leads: [1, 2, 3, 4, 5].map(lead) }, sql, { dispatch });
+  await assert.rejects(act(async () => { throw new Error('github 500'); }), /nothing was changed/);
+  assert.deepEqual([1, 2].map(id => [status(id), verdict(id).n]), [['New', 'Closed'], ['Accepted', 'Closed']]);
+  const started = [];
+  const out = await act(async w => started.push(w));
+  assert.deepEqual(started, ['verify']);
+  assert.deepEqual([out.moved.map(x => x.id), out.failed.map(x => x.id)], [[1, 2], [3, 4, 5]]);
+  assert.deepEqual([1, 2, 3, 4, 5].map(status), ['Verifying', 'Accepted', 'Sent', 'New', 'Accepted']);
+  assert.deepEqual([1, 2, 3, 5].map(id => verdict(id).v), [null, null, 'do_not_send', 'ok']);
+});

@@ -113,6 +113,7 @@ const HELD = "(tracker_match IS NOT NULL OR coalesce(flags,'') LIKE '%Already in
 export async function campaignAct(env, body, run, { dispatch } = {}) {
   const action = body?.action;
   if (action === 'save_draft') return saveDraft(env, body, run);
+  if (action === 'mail_anyway') return mailAnyway(env, body, run, dispatch);
   const move = MOVES[action];
   if (!move) throw new CampaignRefused(`unknown campaign action ${action}`);
   const keys = leadKeys(body);
@@ -146,6 +147,31 @@ export async function campaignAct(env, body, run, { dispatch } = {}) {
     }
   }
   return { action, moved, failed };
+}
+
+// The owner overrules "not worth mailing": the lead goes on as if it had not been researched. A New
+// lead is verified first, an Accepted one waits for research and a draft. The verdict is cleared
+// only after verification has started, so a failed start leaves the lead and its reason as they were.
+async function mailAnyway(env, body, run, dispatch) {
+  const keys = leadKeys(body);
+  const started = await run(env, keys.map(([strategy, id]) => [
+    `UPDATE research_campaign SET mail_status='Verifying', status_at=CURRENT_TIMESTAMP
+     WHERE strategy=? AND id=? AND mail_status='New' AND research_verdict='do_not_send' RETURNING id`, strategy, id]));
+  const verifying = keys.filter((_, i) => started[i].length);
+  if (verifying.length) {
+    try { await dispatch('verify'); }
+    catch (error) {
+      await run(env, verifying.map(([strategy, id]) => [
+        "UPDATE research_campaign SET mail_status='New' WHERE strategy=? AND id=? AND mail_status='Verifying'", strategy, id]));
+      throw new Error(`could not start email verification (${error.message}); nothing was changed`);
+    }
+  }
+  const cleared = await run(env, keys.map(([strategy, id]) => [
+    `UPDATE research_campaign SET research_verdict=NULL, research_note=NULL, researched_at=NULL, status_at=CURRENT_TIMESTAMP
+     WHERE strategy=? AND id=? AND mail_status IN ('Verifying','Accepted') AND research_verdict='do_not_send' RETURNING id`, strategy, id]));
+  const moved = [], failed = [];
+  keys.forEach(([strategy, id], i) => (cleared[i].length ? moved : failed).push({ strategy, id }));
+  return { action: 'mail_anyway', moved, failed };
 }
 
 async function saveDraft(env, body, run) {

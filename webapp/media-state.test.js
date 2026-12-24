@@ -30,11 +30,11 @@ function fixture(fetch, setup) {
   return { ctx, run: code => vm.runInContext(code, ctx), elements };
 }
 
-test('Home plus the six review views render without socials state or controls', async () => {
+test('the seven tabs and the game lists render without socials state or controls', async () => {
   const views = ['pending', 'passed', 'flagged', 'accepted', 'scheduled', 'mail'];
-  assert.deepEqual([...html.matchAll(/data-tab="([^"]+)"/g)].map(match => match[1]), ['home', 'pending', 'passed', 'flagged', 'accepted', 'scheduled', 'replies', 'mail', 'campaign']);
+  assert.deepEqual([...html.matchAll(/data-tab="([^"]+)"/g)].map(match => match[1]), ['home', 'new', 'accepted', 'mail', 'scheduled', 'replies', 'campaign']);
   assert.doesNotMatch(html, /renderSocials|toggleSocials|reqsocial|social-links|social-empty|Fetch requested socials|social research/);
-  const buttons = { pending: ['reject', 'triage_pass'], passed: ['flag', 'accept'], flagged: ['reject', 'pass'], accepted: ['reject'], scheduled: ['reject'], mail: ['reject', 'approve'] };
+  const buttons = { pending: ['triage_pass', 'reject'], passed: ['accept', 'flag'], flagged: ['pass', 'reject'], accepted: ['reject'], scheduled: ['reject'], mail: ['approve', 'reject'] };
   for (const view of views) {
     const state = { ...emptyState, index: { 1: 'Game_1' }, [view === 'scheduled' ? 'scheduledGames' : view]: ['mail', 'accepted', 'scheduled'].includes(view) ? [{ appid: 1, emails: 'studio@x.co' }] : [1] };
     const { run, elements } = fixture(async url => response(url === '/api/state' ? state
@@ -43,26 +43,31 @@ test('Home plus the six review views render without socials state or controls', 
     assert.equal(run('tab'), 'home', 'the dashboard opens on Home');
     run(`openTab('${view}')`);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(Array.from(run('Object.keys(Q)')), views);
+    assert.deepEqual(Array.from(run('Object.keys(Q)')), [...views, 'testing']);
     assert.match(elements.get('#view').innerHTML, /Description/);
     assert.deepEqual([...elements.get('#view').innerHTML.matchAll(/doAct\('([a-z_]+)'\)/g)].map(m => m[1]), buttons[view]);
     assert.doesNotMatch(elements.get('#view').innerHTML, /social/i);
-    if (view === 'accepted' || view === 'scheduled') assert.match(elements.get('#view').innerHTML, /To: studio@x\.co/);
-    if (view === 'scheduled') assert.match(elements.get('#view').innerHTML, /scheduled, goes out with the next send run[\s\S]*Draft/);
+    if (view === 'accepted' || view === 'scheduled') assert.match(elements.get('#view').innerHTML, /<dt>To<\/dt><dd class="">studio@x\.co/);
+    if (view === 'scheduled') assert.match(elements.get('#view').innerHTML, /Draft[\s\S]*Goes out with the next send run/);
   }
 });
 
-test('Home lists every count and links the review views', async () => {
-  const counts = { pending: 230, triaged: 1190, passed: 1185, flagged: 5, no_mail: 24, accepted: 3, drafted: 2,
-    scheduled: 2, sending: 0, sent: 2341, replied: 224, invalid: 1 };
-  const { run, elements } = fixture(async () => response({ ...emptyState, counts, scheduled: true, pendingDrafts: true }));
+test('Home says what needs you, where everything is, and links each list', async () => {
+  const counts = { pending: 2, triaged: 1190, passed: 3, flagged: 1, no_mail: 24, accepted: 1, drafted: 2,
+    scheduled: 1, sending: 0, sent: 2300, replied: 200, bounced: 50, invalid: 1 };
+  const index = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => [n, `G_${n}`]));
+  const { run, elements } = fixture(async url => response(url === '/api/state' ? { ...emptyState, index, counts, pending: [1, 2], passed: [3, 4, 5], flagged: [6], noMail: [4],
+    accepted: [{ appid: 7, emails: '' }], mail: [{ appid: 8, emails: '' }, { appid: 9, emails: '' }], scheduledGames: [{ appid: 10, emails: '' }], repliesUnread: 4,
+    scheduled: true, pendingDrafts: true } : { leads: [], campaigns: [] }));
   await run('load()');
   const page = elements.get('#view').innerHTML;
-  for (const [label, n] of [['Pending', 230], ['Triaged', 1190], ['Passed', 1185], ['Flagged', 5], ['No email (not accepted)', 24],
-    ['Accepted', 3], ['Drafted', 2], ['Scheduled', 2], ['Sent', 2341], ['Replied', 224], ['Invalid', 1]])
-    assert.match(page, new RegExp(`<b>${n}</b><span>${label.replace(/[()]/g, '\\$&')}</span>`), label);
-  assert.doesNotMatch(page, /Sending/, 'Sending only shows while non-zero');
-  for (const view of ['pending', 'passed', 'flagged', 'mail']) assert.match(page, new RegExp(`openTab\\('${view}'\\)`));
+  for (const [tab, n, label] of [['mail', 2, 'Drafts to schedule'], ['replies', 4, 'Replies to read'], ['passed', 3, 'Passed games'], ['pending', 2, 'Pending games'], ['flagged', 1, 'Flagged games']])
+    assert.match(page, new RegExp(`openTab\\('${tab}'\\)"><b>${n}</b><span>${label}`), label);
+  assert.match(page, /1 of them have no email yet/);
+  assert.doesNotMatch(page, /Leads to reject|New campaign leads/, 'a line with nothing in it is left out');
+  // New, Accepted, Drafts, Scheduled, Mailed, Replied, Bounced, reply rate
+  assert.match(page, /<td>Steam<\/td><td>6<\/td><td>1<\/td><td>2<\/td><td>1<\/td><td>2,550<\/td><td>200<\/td><td>50<\/td><td>7\.8%<\/td>/);
+  assert.match(page, /1,190 triaged, 24 with no email, 1 invalid/);
   assert.match(page, /Draft accepted mails/);
   assert.match(page, /Send scheduled mails/);
 });
@@ -314,6 +319,8 @@ test('failed card is restored and cannot receive a conflicting action before ret
   assert.deepEqual(Array.from(run('Q.passed.map(c=>c.appid)')), [1,2]);
   assert.equal(run('failed.length'),1);
   assert.match(elements.get('#bannerText').textContent,/offline/);
+  assert.equal(run('pickedCard().appid'),2,'the page stays on the game that was open');
+  run("pick('s1')");
   await run("doAct('reject')");
   assert.equal(writes,1);
 });
@@ -344,7 +351,7 @@ test('workflow and bulk actions do not overtake queued card writes', async () =>
 });
 
 test('cards show the release date after the developer, or say there is none', async () => {
-  for (const [releases, expected] of [[{ 1: 'Mar 26, 2027' }, / · 📅 Mar 26, 2027 ·/], [{}, / · 📅 No release date ·/]]) {
+  for (const [releases, expected] of [[{ 1: 'Mar 26, 2027' }, />Mar 26, 2027 ·/], [{}, />No release date ·/]]) {
     const state = { ...emptyState, index: { 1: 'Game_1' }, pending: [1], releases };
     const { run, elements } = fixture(async url => response(url === '/api/state' ? state
       : { name: 'Game', desc: 'Description', images: ['SpriteSheet_Screenshots.png'] }));
@@ -357,9 +364,9 @@ test('cards show the release date after the developer, or say there is none', as
 
 test('cards show the developer and Steam game count, without genres or appid', async () => {
   for (const [devGames, meta, expected] of [
-    [{ 1: 3 }, 'Red <Corn>  ·  Action, Indie', /Red &lt;Corn&gt;<span class="devcount"[^>]*>🎮 3 games<\/span> · 📅/],
-    [{ 1: 1 }, 'Solo', /Solo<span class="devcount"[^>]*>🎮 1 game<\/span> · 📅/],
-    [{}, 'Studio  ·  Action', /<div class="meta">Studio · 📅/]]) {
+    [{ 1: 3 }, 'Red <Corn>  ·  Action, Indie', /Red &lt;Corn&gt;<span class="devcount"[^>]*>3 games<\/span> · No release/],
+    [{ 1: 1 }, 'Solo', /Solo<span class="devcount"[^>]*>1 game<\/span> · No release/],
+    [{}, 'Studio  ·  Action', /<div class="sub">Studio · No release/]]) {
     const state = { ...emptyState, index: { 1: 'Game_1' }, pending: [1], devGames };
     const { run, elements } = fixture(async url => response(url === '/api/state' ? state
       : { name: 'Game', desc: 'Description', meta, images: ['SpriteSheet_Screenshots.png'] }));
@@ -417,7 +424,7 @@ test('Pending, Passed and Flagged each have their own sort, and a saved choice i
   assert.deepEqual(order('pending'), [1, 3, 2]);              // Pending untouched
   vm.runInContext("openTab('pending')", ctx);
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(elements.get('#view').innerHTML, /⇅ Sort <select onchange="setSort\('pending', this.value\)">/);
+  assert.match(elements.get('#view').innerHTML, /Sort <select onchange="setSort\('pending', this.value\)">/);
   assert.match(elements.get('#view').innerHTML, /Added 1 Dec/);
 });
 
@@ -457,15 +464,15 @@ test('Replies view shows one entry per conversation with its state, opens the wh
   const { run, elements } = fixture(async url => response(url === '/api/state' ? emptyState
     : url === '/api/replies' ? { conversations: conversationsCopy() } : {}));
   await run('load()');
-  run("openTab('replies')");
+  run("replyShow = 'all'; openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   let page = elements.get('#view').innerHTML;
   assert.match(page, /3 conversations · 1 unread · 3 to review<\/p>/);
   assert.doesNotMatch(page, /needs? a reply/);
-  assert.equal((page.match(/class="ritem /g) || []).length, 3);                   // not one per message
-  assert.match(page, /class="ritem unread"[\s\S]*FixIt[\s\S]*3 messages[\s\S]*Michal: Love the physicalAnim project\./);
-  assert.match(page, /pill read">Needs reply<\/span>[\s\S]*Spellout/);
-  assert.match(page, /pill replied">Replied<\/span>[\s\S]*Earthlings[\s\S]*You: Portfolio attached/);
+  assert.equal((page.match(/class="row ritem /g) || []).length, 3);                   // not one per message
+  assert.match(page, /class="row ritem unread on"[\s\S]*FixIt[\s\S]*Michal: Love the physicalAnim project\./);
+  assert.match(page, /Spellout[\s\S]*pill read">Needs reply<\/span>/);
+  assert.match(page, /Earthlings[\s\S]*You: Portfolio attached[\s\S]*pill replied">Replied<\/span>/);
   assert.match(page, /Refresh replies/);
   run('showReply(7)');
   page = elements.get('#view').innerHTML;
@@ -512,7 +519,7 @@ test('opened conversation: pitch starts collapsed and Mark as read clears every 
   };
   const { run, elements } = fixture(fetch);
   await run('load()');
-  run("openTab('replies')");
+  run("replyShow = 'all'; openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   run('showReply(7)');
   let page = elements.get('#view').innerHTML;
@@ -546,14 +553,14 @@ test('Replies tab badge counts unread conversations, before and after the list l
   ctx.document.querySelectorAll = sel => sel === '.tab' ? [{ dataset: { tab: 'replies' }, classList: { toggle() {} }, querySelector: () => badge }] : [];
   await run('load()');
   assert.equal(badge.textContent, 1);                       // from /api/state, list not loaded
-  run("openTab('replies')");
+  run("replyShow = 'all'; openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(badge.textContent, 1);                       // 1 of 3 conversations unread
   run("R[0].messages[2].status = 'read'; render()");
   assert.equal(badge.textContent, 0);
 });
 
-test('Scheduled view sorts on its own setting and the Home tile opens it', async () => {
+test('Scheduled view sorts on its own setting', async () => {
   const scheduledGames = [{ appid: 1, emails: 'a@x.co', added_at: '2026-11-10T10:00:00Z' },
                           { appid: 2, emails: 'b@x.co', added_at: '2026-11-20T10:00:00Z' }];
   const state = { ...emptyState, index: { 1: 'Zeta_1', 2: 'Alpha_2' }, scheduledGames, accepted: [],
@@ -561,7 +568,6 @@ test('Scheduled view sorts on its own setting and the Home tile opens it', async
   const { run, elements } = fixture(async url => response(url === '/api/state' ? state
     : { name: 'Game', desc: 'Description', images: ['SpriteSheet_Screenshots.png'], mail: 'Subject: Hi' }));
   await run('load()');
-  assert.match(elements.get('#view').innerHTML, /openTab\('scheduled'\)/);
   run("openTab('scheduled')");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(Array.from(run('Q.scheduled.map(c => c.appid)')), [2, 1]);       // newest added
@@ -581,7 +587,7 @@ test('Replies sort by latest studio message (default), state, or date pitched', 
     : url === '/api/replies' ? { conversations: convs } : {}));
   ctx.localStorage.setItem = (k, v) => { saved[k] = v; };
   await run('load()');
-  run("openTab('replies')");
+  run("replyShow = 'all'; openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   const games = () => [...elements.get('#view').innerHTML.matchAll(/class="game">([^<]+)</g)].map(m => m[1]);
   // FixIt studio wrote Nov 21, Spellout Nov 17, Earthlings Nov 11 (your Nov 12 answer does not count)
@@ -602,7 +608,7 @@ test('Replies state sort keeps newest first inside each state', async () => {
   const { run, elements } = fixture(async url => response(url === '/api/state' ? emptyState
     : url === '/api/replies' ? { conversations: convs } : {}));
   await run('load()');
-  run("openTab('replies')");
+  run("replyShow = 'all'; openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   run("setReplySort('state')");
   const games = [...elements.get('#view').innerHTML.matchAll(/class="game">([^<]+)</g)].map(m => m[1]);
@@ -637,19 +643,19 @@ test('Replies show each thread\'s review state and sort to-review first; the ope
     return response(url === '/api/state' ? emptyState : url === '/api/replies' ? { conversations: convs } : {});
   });
   await run('load()');
-  run("openTab('replies')");
+  run("replyShow = 'all'; openTab('replies')");
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
   let page = elements.get('#view').innerHTML;
   assert.match(page, /· 2 to review<\/p>/);
-  assert.match(page, /pill rv-new">New since review[\s\S]*FixIt/);
-  assert.match(page, /pill rv-none">Not reviewed[\s\S]*Spellout/);
-  assert.match(page, /pill rv-ok">✓ Reviewed · Skipped[\s\S]*Earthlings/);
+  assert.match(page, /FixIt[\s\S]*pill rv-new">New since review/);
+  assert.match(page, /Spellout[\s\S]*pill rv-none">Not reviewed/);
+  assert.match(page, /Earthlings[\s\S]*pill rv-ok">Reviewed · Skipped/);
   run("setReplySort('review')");
   page = elements.get('#view').innerHTML;
   assert.ok(page.indexOf('FixIt') < page.indexOf('Spellout') && page.indexOf('Spellout') < page.indexOf('Earthlings'));
   run('showReply(9)');
   page = elements.get('#view').innerHTML;
-  assert.match(page, /Review: <span class="pill rv-ok">✓ Reviewed · Skipped<\/span> on [^·]+ · unpaid/);
+  assert.match(page, /Review: <span class="pill rv-ok">Reviewed · Skipped<\/span> on [^·]+ · unpaid/);
   // no form: reviews are recorded by the AI, the page only shows them
   assert.doesNotMatch(page, /<select id="rv-|rv-after|rv-note|Save review|saveReview/);
   assert.equal(run('typeof saveReview'), 'undefined');
@@ -699,14 +705,10 @@ test('campaign leads are counted on the review tabs by mail stage, and a sent ma
     { strategy: 's18', id: 7, studio: 'G', mail_status: 'New', tracker_match: 'Game (Sent)' }, { strategy: 's18', id: 8, studio: 'H', mail_status: 'New', flags: 'Already in tracker' },
   ])}`);
   const ids = t => Array.from(run(`campStageLeads('${t}').map(x => x.id)`));
-  assert.deepEqual([ids('accepted'), ids('mail'), ids('scheduled'), ids('pending')], [[1, 2], [3], [4], []]);
+  assert.deepEqual([ids('testing'), ids('accepted'), ids('mail'), ids('scheduled'), ids('fresh'), ids('pending')], [[1], [2], [3], [4], [7, 8], []]);
   assert.deepEqual(Array.from(run('C.map(campStage)')), ['Verifying', 'Accepted', 'Drafted', 'Scheduled', 'Replied', 'Sent', 'New', 'New']);
   assert.deepEqual(Array.from(run('C.filter(campHeld).map(x => x.id)')), [7, 8]);
   run("campView.strategy='s18';campFilter.stage='Replied'"); assert.deepEqual(Array.from(run('campRows().map(x => x.id)')), [5]);
-  run("tab='mail'"); assert.equal(run('campMode()'), false, 'review tabs open on the Steam cards');
-  run("viewKind.mail='campaign'"); assert.equal(run('campMode()'), true);
-  run("tab='pending'"); assert.equal(run('campMode()'), false);
-  assert.match(run('campTiles()'), /<b>2<\/b><span>Not mailed yet<\/span>[\s\S]*<b>1<\/b><span>Replied<\/span>/);
 });
 
 test('a campaign reload asked for during a running load waits, then loads the newer state', async () => {
@@ -744,8 +746,7 @@ test('rejected campaign studios are kept out of the table and the tab count, and
   run("campShowRejected = true"); assert.deepEqual(ids(), [2, 4]);
   run("campFilter.q = 'a'"); assert.deepEqual(ids(), [], 'search works inside the rejected list too');
   run("campFilter.q = ''; campShowRejected = false");
-  assert.match(run('campTiles()'), /<b>2<\/b><span>Rejected<\/span>/);
-  assert.match(run('campTiles()'), /<b>1<\/b><span>Not mailed yet<\/span>/);
+  assert.equal(run("campStageLeads('fresh').length"), 1);
 });
 
 test('a campaign shows its own columns and words; the leads of another campaign stay out of its table', async () => {

@@ -5,8 +5,9 @@ import vm from 'node:vm';
 
 const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8');
 const source = html.slice(html.indexOf('let bulkBusy ='), html.indexOf('// ---- touch swipe'));
-const context = extra => vm.createContext({ pendingCards: new Set(), failed: [], writeBusy: false, noMail: new Set(),
-  render() {}, toast() {}, load: async () => {}, watchVerification() {}, ...extra });
+const context = extra => { const ctx = vm.createContext({ pendingCards: new Set(), failed: [], writeBusy: false, noMail: new Set(),
+  render() {}, toast() {}, load: async () => {}, watchVerification() {},
+  shownItems: () => ctx.Q[ctx.tab].map(card => ({ card })), ...extra }); return ctx; };
 
 for (const failAt of [0, 2]) {
   test(`Flagged Delete all confirms each batch and stops safely on failure ${failAt}`, async () => {

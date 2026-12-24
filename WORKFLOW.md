@@ -23,7 +23,7 @@ All local/manual commands still exist through the one launcher: `python SRE.py <
                               ▼
                           Accepted ──(✍️ Draft button, or any agent via MCP draft_mails)──► Drafted
                                                                              │
-                                          Mail view: Approve ◄───────────────┘
+                                          Drafts: Schedule  ◄───────────────┘
                                                                              │
                           Scheduled ◄────────────────────────────────────────┘
                               │ (📨 Send scheduled mails button → send.yml)
@@ -55,7 +55,7 @@ All local/manual commands still exist through the one launcher: `python SRE.py <
   | `Verifying` | accepted; `verify.yml` is checking the email and the media | dashboard **Accept** or MCP `accept_games` |
   | `Accepted` | email verified and media ready; needs a draft. Only `Triaged` + `pass` + an email can be accepted | `verify.yml` |
   | `Drafted` | draft saved; awaiting your approval | `draft.yml` or MCP `save_draft` |
-  | `Scheduled` | approved; **waiting**. Sent by the next send run: the Send button, or the automatic send when an account's 24h cap has room | dashboard **Approve** |
+  | `Scheduled` | approved; **waiting**. Sent by the next send run: the Send button, or the automatic send when an account's 24h cap has room | dashboard **Schedule** |
   | `Sending` | hidden claim held only while one mail is being submitted | `send.yml`, per row |
   | `Sent` | Gmail accepted the message; R2 media purged | `send.yml` |
   | `Replied` | verified reply to the retained Message-ID | `reply-watch.yml`, `review-mails.yml` |
@@ -115,14 +115,26 @@ table in `db-mcp/README.md` (`get_queues`, `accept_games`, `approve_mails`,
 `send_scheduled_mails`, …). The MCP uses the same guarded backend as the dashboard.
 
 ## 2. Review — the web app
-`https://sre-review.zacgamedev.com` (public). It opens on **Home**; the other four views
-show one card at a time (swipe or ←/→ to page). Games without an email are mixed into
-Pending, Passed and Flagged and carry a **📭 No email** badge. Every triaged card shows
-its decision, reason and criteria. Next to the developer name, **🎮 N games** is how many games
-that developer has on Steam (including this one; no demos or DLC). Discovery fetches it for
-every new game and saves it in `scrape_tracker.dev_game_count`.
+`https://sre-review.zacgamedev.com` (public). It opens on **Home**. The tabs follow the work:
+**New · Accepted · Drafts · Scheduled · Replies**, then **Campaigns**. Every list tab works the
+same way: the list on the left, the picked one on the right with its buttons below (a phone shows
+one or the other; swipe pages). ↑/↓ move through the list. Steam games and campaign leads are in
+the same lists; **All / Steam / Campaign** and **Search** narrow them, and a bulk button acts on
+exactly what is shown, after a second click. The picked item is followed by its id, so a refresh
+never puts another one under your click; when it leaves the list the next one opens.
 
-**⇅ Sort** (top of Pending, Passed, Flagged, Accepted and Scheduled; each view keeps its own
+**New** has its own lists: **Pending**, **Passed**, **Flagged** (Steam games), **Campaign leads**
+(not accepted yet; shown while there are any), **Testing the address** (the email check or a test
+mail is not finished) and **Not worth mailing** (campaign leads in New or Accepted whose research
+said `do_not_send`, each with the reason: **Reject**, **Reject all**, or **Mail them anyway**,
+which clears the verdict and goes on with the lead). The New count leaves the last one out.
+
+A game shows its decision and reason. Next to the developer name, **N games** is how many games
+that developer has on Steam (including this one; no demos or DLC). Discovery fetches it for
+every new game and saves it in `scrape_tracker.dev_game_count`. A pending game without its
+screenshots yet is listed by name, without buttons.
+
+**Sort** (top of Pending, Passed, Flagged, Accepted and Scheduled; each view keeps its own
 choice in the browser):
 - **Date added** (default): newest `added_at` first.
 - **Release date**: latest release first, soonest last. A window counts as its last day
@@ -131,34 +143,34 @@ choice in the browser):
 - **Studio's games**: most `dev_game_count` first; unknown counts last.
 - **A–Z** by game name.
 
-Replies has its own **⇅ Sort**: **Date received** (default, the studio's latest message,
+Replies opens on the unread ones (**Show** switches to everything; a search looks through all). It has its own **Sort**: **Date received** (default, the studio's latest message,
 newest first; your own answers don't move a thread), **State** (Unread, Needs reply, Replied,
 newest first within each), **Date pitched** (when the outreach mail went out, newest first),
 and **To review first** (see *Reply reviews* below).
 
-### 🏠 Home — control panel
+### Home
 **Deleted by mistake?** Ask an agent to run the MCP tool `restore_games` with the appids
 (optionally `decision="pass"`). `restore.yml` re-fetches each game from Steam, re-creates its
 rows and review images, and saves the pass; `get_restore_status` shows the outcome. It never
 runs a discovery pass. Released games and pages without screenshots cannot be restored.
 
 The dashboard refreshes itself every 30 seconds while its tab is visible, and again when you
-return to the tab. It keeps your current card and skips a refresh while an action is saving,
+return to the tab. It keeps the open item and skips a refresh while an action is saving,
 a delete is armed or a dialog is open. The ↻ button refreshes immediately.
 
-Counts of Pending, Triaged, Passed, Flagged, No email (not yet accepted: Pending or
-Triaged without an email), Verifying email, Accepted, Drafted, Scheduled, Sent, Bounced, Replied and Invalid
-(Sending only while non-zero). Bounced is the number of sent addresses that bounced as dead
-(`mail_bounce_log`; spam/policy blocks are not counted). The Pending, Passed, Flagged, Drafted and Scheduled tiles
-open their view. **✍️ Draft accepted mails** (fires `draft.yml`) shows while `Accepted`
-rows exist; **📨 Send scheduled mails** shows while `Scheduled` rows exist.
+**Needs you** lists what is waiting for a decision, each line opening its list. **Where everything
+is** has one row for Steam and one per campaign: New, Accepted, Drafts, Scheduled, Mailed, Replied,
+Bounced, reply rate. Bounced is the number of sent addresses that bounced as dead
+(`mail_bounce_log`; spam/policy blocks are not counted). **Sending** shows the mailboxes. **Draft
+accepted mails** (fires `draft.yml`) shows while `Accepted` games exist; **Send scheduled mails**
+(also on Scheduled) shows while `Scheduled` rows exist.
 
-### ⏳ Pending (`Mail_status = Pending`, not triaged yet)
+### New › Pending (`Mail_status = Pending`, not triaged yet)
 - **Accept** → triages the game as `pass` by hand (`Triaged`, reason `Passed by user`);
   it moves to Passed.
 - **Reject** → deleted (rows + queued R2 cleanup).
 
-### ✅ Passed (`Mail_status = Triaged`, `triage_decision = pass`)
+### New › Passed (`Mail_status = Triaged`, `triage_decision = pass`)
 - **Accept** → `Mail_status = Verifying` and starts `verify.yml` (about a minute). One
   run at a time: games accepted while a run is working are picked up by that same run
   before it finishes (a queued run then finds nothing). The page polls it: verified → `Accepted`; a dead address → pop-up error, the email is cleared
@@ -172,7 +184,7 @@ rows exist; **📨 Send scheduled mails** shows while `Scheduled` rows exist.
 - **Accept all** (two taps) → accepts every passed game with an email, 10 per request;
   games without an email are skipped and the result pop-up lists any refusals.
 
-### 🚩 Flagged (`Mail_status = Triaged`, `triage_decision = flag`)
+### New › Flagged (`Mail_status = Triaged`, `triage_decision = flag`)
 - **Pass** → `triage_decision = pass` (reason records the override); it moves to Passed.
 - **Delete** / **Delete all** (two taps) → deleted (rows + queued R2 cleanup).
 
@@ -181,13 +193,13 @@ Override reasons keep the AI's view: passing an AI flag gives
 its original reason. A refused action (wrong state, no email) answers HTTP 409 and is
 not kept for retry.
 
-### 📧 Mail (`Mail_status = Drafted`)
-- **Approve** / **Approve all** → `Mail_status = Scheduled`.
-- **Reject** → deleted.
-- **📨 Send scheduled mails** button — shown here while any `Scheduled` rows exist.
+### Drafts (`Mail_status = Drafted`)
+- **Schedule** / **Schedule all** (two clicks) → `Mail_status = Scheduled`.
+- **Write a new draft** (campaign leads) → back to `Accepted`.
+- **Reject** → a game is deleted; a campaign lead moves to `Rejected` with a reason.
 
 To find emails, run `hermes.yml` (Playwright + LLM) or `kimchi.yml` from GitHub Actions,
-or record one with MCP `save_email_result`. A hit removes the No email badge.
+or record one with MCP `save_email_result`. A hit removes the No email mark.
 
 ### Drafting with any agent through MCP
 No pipeline AI key needed: the agent writes with its own model. Use the MCP prompt
@@ -234,7 +246,7 @@ last 30 minutes, it starts `send.yml` the same way the Send button does. It runs
 nothing needs to be open. Only approved mails are sent. Set the worker variable
 `AUTO_SEND=off` to disable it.
 
-**Manual:** the **📨 Send scheduled mails** button (Home or Mail view) → fires `send.yml`.
+**Manual:** the **Send scheduled mails** button (Home or Scheduled) → fires `send.yml`.
 The run works through the `Scheduled` rows **one at a time**, Steam mails first, then campaign
 mails. Both keep 2–4 min between two mails from the *same* mailbox and rotate across the
 mailboxes 20–45 s apart, so more mailboxes means faster sending. For
@@ -461,13 +473,13 @@ existed. A strategy with leads and no `campaigns` row is treated as that kind of
 `founders`, templates file `campaign_mails.txt`, templates 1 to 3, fallback template 3 and the
 studio research procedure. Saving its settings writes its row and keeps all of that.
 
-The Campaign tab lists the campaigns (with leads, mails sent, replies, reply rate and bounces),
+The Campaigns tab lists the campaigns (with leads, mails sent, replies, reply rate and bounces),
 and a campaign opens on four tabs: **Leads** (the table; its columns and filters come from the
 campaign's fields), **Sequence** (the mail templates, editable), **Settings** (name, status,
 brief, words, fields) and **Analytics** (per template and per sending mailbox). Steam games are
-shown as a built-in row; they stay in `scrape_tracker` and the review tabs.
+shown as a row too; they stay in `scrape_tracker`.
 
-- **New campaign**: name it in the Campaign tab. Its key is made from the name.
+- **New campaign**: name it in the Campaigns tab. Its key is made from the name.
 - **Import leads** (Leads tab): a CSV file or pasted rows, then say what each column is (name,
   email, website, description, or kept as a field). Leads arrive as `New`. A row is skipped, and
   listed with the reason, when it has no name or usable address, repeats an address of an earlier
@@ -502,7 +514,7 @@ A lead has its own mail state in `mail_status` and never enters `scrape_tracker`
 - **Templates**: one file per campaign, one `#Campaign Mail - N   (when it fits)` block per
   template, edited in the Sequence tab. The first campaign's file is R2 key `campaign_mails.txt`
   (repo copy `Mail_Sender/campaign_mail_templates.txt`). No redeploy.
-- **Approve** (Mail view, Campaign side) moves `Drafted -> Scheduled`.
+- **Schedule** (Drafts) moves `Drafted -> Scheduled`.
 - **Send**: the send run (`mailer.py`) sends the Steam mails first, then campaign mails with
   the room left in the same 24h account caps (both are counted in `mail_send_log`). A sent
   campaign mail is registered in `direct_outreach`, so the reply scan follows it and replies
