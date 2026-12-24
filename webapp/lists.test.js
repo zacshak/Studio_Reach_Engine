@@ -109,12 +109,13 @@ test('a draft whose files are missing is listed but cannot be scheduled', async 
 test('New: every campaign lead is in one list only, and leads not worth mailing leave Accepted', async () => {
   const no = { research_verdict: 'do_not_send', research_note: 'Closed in 2023' };
   const p = page({ leads: [lead(1, 'New'), lead(2, 'Verifying'), lead(3, 'New', { best_email: 'x@s3.test' }), lead(4, 'New', no), lead(5, 'Accepted', no),
-    lead(6, 'Accepted', { to_email: 'a@s6.test' }), lead(7, 'Sent', no), lead(8, 'Rejected', no)],
-    tests: [{ email: 'x@s3.test', batch: 's19:3', status: 'delayed', sent_at: '2026-12-23 10:00:00' }] });
+    lead(6, 'Accepted', { to_email: 'a@s6.test' }), lead(7, 'Sent', no), lead(8, 'Rejected', no), lead(9, 'New', { best_email: 'x@s9.test' }), lead(10, 'New', { best_email: 'x@s10.test' })],
+    tests: [{ email: 'x@s3.test', batch: 's19:3', status: 'waiting', sent_at: '2026-12-23 10:00:00' }, { email: 'x@s9.test', batch: 's19:9', status: 'ok' },
+      { email: 'x@s10.test', batch: 's19:10', status: 'blocked' }] });
   await p.start('out');
   const ids = t => Array.from(p.run(`campStageLeads('${t}').map(x => x.id)`));
-  assert.deepEqual(['fresh', 'testing', 'out', 'accepted'].map(ids), [[1], [2, 3], [4, 5], [6]]);
-  assert.equal(p.run("navCount('new')"), 3, 'the New count leaves out the ones not worth mailing');
+  assert.deepEqual(['fresh', 'testing', 'out', 'accepted'].map(ids), [[1, 9, 10], [2, 3], [4, 5], [6]], 'a finished test leaves the testing list');
+  assert.equal(p.run("navCount('new')"), 5, 'the New count leaves out the ones not worth mailing');
   assert.match(p.view(), /Why not<\/dt><dd class="warnc">Closed in 2023/);
   p.run("pick('s19:5')"); await p.run("campDo('mail_anyway', 's19:5'); 0"); await tick();
   assert.deepEqual(p.posts[0][1], { action: 'mail_anyway', leads: [{ strategy: 's19', id: 5 }] });
@@ -123,7 +124,9 @@ test('New: every campaign lead is in one list only, and leads not worth mailing 
   await p.run('rejectOut()'); await tick();
   assert.deepEqual(p.posts[1][1], { action: 'reject', leads: [{ strategy: 's19', id: 4 }] });
   p.run("openTab('testing'); pick('s19:3')");
-  assert.match(p.view(), /On hold: the test mail to x@s3\.test has not been delivered yet/);
+  assert.match(p.view(), /Test mail sent to x@s3\.test[\s\S]*Waiting 5 minutes for a bounce/);
+  p.run("openTab('fresh'); pick('s19:10')");
+  assert.match(p.view(), /Their server refused the test mail\./);
 });
 
 test('a draft on hold for its test mail says so in the row and in the detail', async () => {

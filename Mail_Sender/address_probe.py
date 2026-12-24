@@ -7,10 +7,8 @@ row ROW. One row per address in address_tests, and every step in address_test_lo
 
   queued   -> waiting   the test mail was sent ('sending' while the server is being asked)
   waiting  -> ok        no bounce WAIT_MINUTES after sending: the lead may go on
-  *        -> bounced   the address is dead, or its server never answered: the lead stops
+  *        -> bounced   the address is dead, or Gmail reports it could not deliver yet: the lead stops
   *        -> blocked   refused as spam or by policy: says nothing about the address, so held
-  waiting/ok -> delayed Gmail is still trying: mail to this address is held until it is settled
-  delayed  -> ok        nothing more heard WATCH_DAYS after sending
 
 An address is written to once, ever. Bounces keep being read for WATCH_DAYS, because a server
 that is down only bounces after about three days. Nothing is sent to an address whose test is
@@ -47,7 +45,7 @@ BODY = "Hi, is this the right address to reach the team?\n\nThanks\n"
 WAIT_MINUTES = 5
 WATCH_DAYS = 5
 SPACING_SECONDS = (2, 4)
-PENDING = ("queued", "sending", "waiting", "delayed")
+PENDING = ("queued", "sending", "waiting")
 UNSENT = ("Accepted", "Drafted", "Scheduled")
 
 _SYSTEM = re.compile(r"^(mailer-daemon|postmaster|microsoftexchange[0-9a-f]*)@", re.I)
@@ -191,7 +189,6 @@ def verdict(test):
     return {"ok": ("valid", "test mail did not bounce"),
             "bounced": ("invalid", f"test mail bounced: {detail}"),
             "blocked": ("unknown", f"test mail was refused: {detail}"),
-            "delayed": ("testing", f"test mail not delivered yet: {detail}"),
             }.get(test["status"], ("testing", "waiting for the test mail"))
 
 
@@ -357,14 +354,17 @@ def classify(status, diagnostic, body=""):
     return "bounced" if status.startswith("4.") else "blocked"
 
 
-def settle_failure(address, status, diagnostic, body, notice=None, *, forwarded=False):
-    outcome = "blocked" if forwarded else classify(status, diagnostic, body)
+def settle_failure(address, status, diagnostic, body, notice=None, *, forwarded=False, delayed=False):
+    """`delayed`: Gmail is still trying. The owner counts that as a bounce, with no waiting."""
+    outcome = "blocked" if forwarded else "bounced" if delayed else classify(status, diagnostic, body)
     detail = " ".join(f"{status} {diagnostic}".split())[:300] or "no reason given"
     if forwarded:
         detail = f"it forwards to an address that refused the mail: {detail}"
+    elif delayed:
+        detail = f"not delivered: {detail}"
     elif status.startswith("4.") and outcome == "bounced":
         detail = f"their mail server could not be reached for days: {detail}"
-    if move(address, outcome, frm=("sending", "waiting", "ok", "delayed"), event=outcome, detail=detail,
+    if move(address, outcome, frm=("sending", "waiting", "ok"), event=outcome, detail=detail,
             notice=notice) and outcome == "bounced":
         pipeline.cache_email_verification(address, {"email": address, "result": "invalid",
                                                     "reason": f"test mail bounced: {detail}", "source": "test mail"})
@@ -432,11 +432,8 @@ def _notice(message, active, by_id):
             # Gmail itself did not send it: our limit, nothing to do with the address.
             if move(who, "queued", frm=("waiting", "ok"), event="not sent", detail=diagnostic or body[:200], notice=key):
                 pause(180, "Gmail's daily sending limit was reached")
-        elif action == "delayed":
-            move(who, "delayed", frm=("waiting", "ok"), event="delayed", notice=key,
-                 detail=f"Gmail is still trying: {' '.join(f'{status} {diagnostic}'.split())[:250]}")
-        elif action in ("", "failed"):
-            settle_failure(who, status, diagnostic, body, key, forwarded=forwarded)
+        elif action in ("", "failed", "delayed"):
+            settle_failure(who, status, diagnostic, body, key, forwarded=forwarded, delayed=action == "delayed")
     return about
 
 
@@ -453,13 +450,12 @@ def _reply(message, address, notice):
         conn.commit()
     note(address, kind, text, notice)
     print(f"  {address}: {kind}")
-    move(address, "ok", frm=("delayed",), event="delivered", detail=f"{kind} received")
 
 
 def read_mailbox(user, password, *, connect=_imap):
     """Read bounces and replies to the test mails still being watched (inbox and Spam)."""
     since = _text(_now() - timedelta(days=WATCH_DAYS + 1))
-    active = {r["email"]: r for r in _rows("status IN ('sending','waiting','delayed') OR (status='ok' AND sent_at>=?)", since)}
+    active = {r["email"]: r for r in _rows("status IN ('sending','waiting') OR (status='ok' AND sent_at>=?)", since)}
     if not active:
         return
     # a mail to two addresses is no use for telling them apart
@@ -526,8 +522,6 @@ def settle(started):
     arrived after that reading can never be missed."""
     for row in _rows("status='waiting' AND sent_at<=?", _text(started - timedelta(minutes=WAIT_MINUTES))):
         move(row["email"], "ok", frm=("waiting",), event="passed", detail=f"no bounce after {WAIT_MINUTES} minutes")
-    for row in _rows("status='delayed' AND sent_at<=?", _text(started - timedelta(days=WATCH_DAYS))):
-        move(row["email"], "ok", frm=("delayed",), event="cleared", detail=f"no bounce after {WATCH_DAYS} days")
 
 
 def check(user, password, **kwargs):
@@ -604,7 +598,7 @@ def watch():
     if not enabled():
         print("No test mailbox is set up; nothing to read.")
         return 0
-    if _rows("status IN ('sending','waiting','delayed') OR (status='ok' AND sent_at>=?)",
+    if _rows("status IN ('sending','waiting') OR (status='ok' AND sent_at>=?)",
              _text(_now() - timedelta(days=WATCH_DAYS + 1))):
         try:
             check(*login())

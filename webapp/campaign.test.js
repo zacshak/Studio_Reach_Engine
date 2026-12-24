@@ -137,14 +137,14 @@ test('test mails come with the leads, a held mail is not sendable, and the histo
   add(1, { mail_status: 'Scheduled', to_email: 'Hi@s1.test' });
   add(2, { mail_status: 'Scheduled', to_email: 'hi@s2.test', cc_email: 'cc@s2.test' });
   add(3, { mail_status: 'Scheduled', to_email: 'hi@s3.test' });
-  db.exec(`INSERT INTO address_tests(email, status, detail) VALUES ('hi@s1.test','delayed','still trying'),('cc@s2.test','blocked','spam'),('hi@s3.test','ok','');
+  db.exec(`INSERT INTO address_tests(email, status, detail) VALUES ('hi@s1.test','waiting','still trying'),('cc@s2.test','blocked','spam'),('hi@s3.test','ok','');
     INSERT INTO address_test_state VALUES (1, datetime('now','+1 hour'), 'daily limit');
-    INSERT INTO address_test_log(email, event, detail) VALUES ('hi@s1.test','sent',''),('hi@s1.test','read',''),('hi@s1.test','delayed','still trying')`);
+    INSERT INTO address_test_log(email, event, detail) VALUES ('hi@s1.test','sent',''),('hi@s1.test','read',''),('hi@s1.test','waiting','still trying')`);
   assert.equal((await sql({}, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0], 1);
   const { tests, testsPaused } = await campaignList({}, sql);
-  assert.deepEqual(tests.map(t => [t.email, t.status]).sort(), [['cc@s2.test', 'blocked'], ['hi@s1.test', 'delayed'], ['hi@s3.test', 'ok']]);
+  assert.deepEqual(tests.map(t => [t.email, t.status]).sort(), [['cc@s2.test', 'blocked'], ['hi@s1.test', 'waiting'], ['hi@s3.test', 'ok']]);
   assert.equal(testsPaused.reason, 'daily limit');
-  assert.deepEqual((await addressHistory({}, sql, ' HI@s1.test ')).events.map(e => e.event), ['sent', 'delayed']);
+  assert.deepEqual((await addressHistory({}, sql, ' HI@s1.test ')).events.map(e => e.event), ['sent', 'waiting']);
 });
 
 test('reject keeps a reason (given, or what research said) and restore clears it', async () => {

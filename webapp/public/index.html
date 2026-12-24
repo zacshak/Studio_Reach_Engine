@@ -697,7 +697,7 @@ const picked = {};                     // tab -> key of the picked item; idx[tab
 // What research decided about a lead that has not been mailed: it waits for the owner's Reject.
 const campOut = (x) => x.research_verdict === "do_not_send" && ["New", "Accepted"].includes(campStage(x));
 const campDone = (x) => CAMPS.find((c) => c.strategy === x.strategy)?.status === "Completed";
-const campTesting = (x) => campStage(x) === "Verifying" || (campStage(x) === "New" && campTestsOf(x).some((t) => t.status !== "bounced"));
+const campTesting = (x) => campStage(x) === "Verifying" || (campStage(x) === "New" && campTestsOf(x).some((t) => ["queued", "sending", "waiting"].includes(t.status)));
 // The campaign leads of one list. Every lead is in at most one.
 function campStageLeads(t) {
   if (!C) return [];
@@ -899,7 +899,7 @@ function steamDetail(card) {
 
 // ---- one campaign lead ----
 const testShort = (t) => ({ queued: "The test mail is waiting to be sent", sending: "The test mail is being sent", waiting: "Waiting 5 minutes for a bounce",
-  delayed: "On hold: the test mail has not been delivered yet", blocked: "On hold: their server refused the test mail", bounced: "The test mail bounced" }[t.status] || t.status);
+  blocked: "On hold: their server refused the test mail", bounced: "The test mail bounced" }[t.status] || t.status);
 // The test that keeps this lead's mail from being sent, if any: its To or Cc is not ok yet.
 function campHold(x) {
   const mine = mailAddresses(x);
@@ -930,7 +930,7 @@ function leadDetail(x) {
     <details data-key="${key}" ontoggle="leadNotes(this)"><summary>Research notes</summary><div class="md">Loading…</div></details>`;
   const b = (label, action, cls = "", extra = "") => `<button class="btn ${cls}" onclick="campDo('${action}','${key}'${extra})">${label}</button>`;
   const acts = tab === "out" ? b("Reject", "reject", "go") + b("Mail them anyway", "mail_anyway")
-    : stage === "New" ? (hold ? '<span class="dim">Waiting for the test mail.</span>' : campHeld(x) ? b("Accept anyway", "accept", "", ",{include_held:true}") : b("Accept", "accept", "go")) + b("Reject", "reject", "no")
+    : stage === "New" ? (hold ? `<span class="dim">${hold.status === "blocked" ? "Their server refused the test mail." : "Waiting for the test mail."}</span>` : campHeld(x) ? b("Accept anyway", "accept", "", ",{include_held:true}") : b("Accept", "accept", "go")) + b("Reject", "reject", "no")
     : stage === "Drafted" ? b("Schedule", "approve", "go") + b("Write a new draft", "redraft") + b("Reject", "reject", "no")
     : stage === "Scheduled" ? b("Unschedule", "unschedule") : stage === "Accepted" ? b("Reject", "reject", "no")
     : stage === "Sending" ? '<span class="dim">Being sent now.</span>' : "";
@@ -1181,13 +1181,12 @@ function testLine(t, paused) {
     sending: `Test mail to ${t.email} is being sent`,
     waiting: `Test mail sent to ${t.email}, ${at}. Waiting 5 minutes for a bounce`,
     ok: `Test mail to ${t.email} did not bounce (sent ${at})`,
-    delayed: `On hold: the test mail to ${t.email} has not been delivered yet (sent ${at}). Your mail goes out only if it doesn't bounce within 5 days`,
     blocked: `On hold: their server refused the test mail to ${t.email}. ${t.detail || ""}`,
     bounced: `Test mail to ${t.email} bounced. ${t.detail || ""}`,
   }[t.status] || `Test mail to ${t.email}: ${t.status}`;
   return text + (t.reply ? `. They answered: ${t.reply}` : "");
 }
-const testHtml = (t, paused) => `<div class="${["delayed", "blocked", "bounced"].includes(t.status) ? "note" : "meta"}">${escapeHtml(testLine(t, paused))}</div>`;
+const testHtml = (t, paused) => `<div class="${["blocked", "bounced"].includes(t.status) ? "note" : "meta"}">${escapeHtml(testLine(t, paused))}</div>`;
 // The tests of one campaign lead: its To and Cc, and any address tested for it.
 function campTestsOf(x) {
   const mine = mailAddresses(x);
