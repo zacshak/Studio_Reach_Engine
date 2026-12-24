@@ -3,7 +3,9 @@
 Fired by the dashboard's Accept / Accept all (verify.yml). For each Verifying game:
   1. Verify its email: cached result, else own SMTP check, QEV only if inconclusive.
      invalid  -> email cleared, back to Triaged/Pending as "no email" (email_issue says why)
-     unknown  -> not accepted: back to Triaged with the email kept, to retry later
+     catch-all or unknown -> one test mail (address_probe.py); the game waits in Verifying
+                 until it bounced or not. Refused as spam, or no test mailbox set up:
+                 not accepted, back to Triaged with the email kept, to retry later
      valid    -> continue (this is the only check: the send step does not verify again)
   2. Make sure its media (screenshots + sprite sheet + manifest) is in R2. Games whose
      media was purged after an earlier send (e.g. after a bounce) are rebuilt from Steam.
@@ -32,6 +34,7 @@ sys.path.insert(0, os.path.join(ROOT, "Leads_Reviewer"))
 sys.path.insert(0, ROOT)
 import pipeline      # noqa: E402
 import media_store   # noqa: E402
+import address_probe  # noqa: E402
 from Email_Verifier import EmailVerifier  # noqa: E402
 
 SPRITE = "SpriteSheet_Screenshots.png"
@@ -144,7 +147,7 @@ def _verify(verifier, email):
 def main():
     rows = pipeline.verifying_rows()
     print(f"{len(rows)} game(s) waiting in Verifying")
-    stats = dict(accepted=0, media_rebuilt=0, no_mail=0, unverified=0, returned=0, skipped=0, duplicate=0)
+    stats = dict(accepted=0, media_rebuilt=0, no_mail=0, unverified=0, testing=0, returned=0, skipped=0, duplicate=0)
     if not rows:
         _summary(stats)
         return 0
@@ -192,15 +195,27 @@ def _process(verifier, client, appid, raw, stats):
             print(f"  NOT ACCEPTED {appid}: {email} was already mailed ({previous})")
             stats["duplicate" if ok else "skipped"] += 1
             return 0
-        result, cached = _verify(verifier, email)
+        test = address_probe.get(email)
+        if test:
+            state, why = address_probe.verdict(test)
+            result, cached = {"email": email, "result": state, "reason": why}, False
+        else:
+            result, cached = _verify(verifier, email)
+            why = address_probe.reason_to_test(result) if address_probe.enabled() else None
+            if why:
+                address_probe.queue(email, why, str(appid))
+                result = {"email": email, "result": "testing", "reason": f"test mail queued: {why}"}
         verdict = str(result.get("result", "")).lower() if isinstance(result, dict) else ""
         reason = result.get("reason", "") if isinstance(result, dict) else ""
         if "email" in result and str(result["email"]).strip().casefold() != email.casefold():
             raise RuntimeError(f"verification answered for a different address: {result['email']!r}")
         print(f"  {appid} {email}: {verdict or '?'} ({reason}){' [cached]' if cached else ''}")
+        if verdict == "testing":
+            stats["testing"] += 1
+            return 0
         if verdict == "invalid":
             outcome = pipeline.reject_email(
-                appid, expected_email=raw, reason=reason or "invalid", source="accept",
+                appid, expected_email=raw, reason=reason or "invalid", source="test" if test else "accept",
                 from_statuses=("Verifying",), researched_to_invalid=False)
             stats["no_mail" if outcome else "skipped"] += 1
             return 0

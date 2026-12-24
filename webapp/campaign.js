@@ -5,6 +5,8 @@
 // steam_game, linkedin and founders belong to the first research campaign and stay for it.
 // A lead's write-up, when it has one, is a markdown file in the media bucket (details_key).
 import { CAMPAIGNS_SCHEMA, listCampaigns } from './campaigns.js';
+import { ADDRESS_TEST_SCHEMAS, addressTests, onHold } from './address-tests.js';
+import { readWithSchema } from './schema.js';
 
 export const CAMPAIGN_SCHEMA = `CREATE TABLE IF NOT EXISTS research_campaign (
   strategy TEXT NOT NULL, id INTEGER NOT NULL, studio TEXT NOT NULL, best_email TEXT, email_type TEXT,
@@ -78,7 +80,9 @@ export async function campaignList(env, run) {
       [k, k === 'custom' ? parseCustom(row[i]) : row[i] == null ? null : NUMBERS.has(k) ? Number(row[i]) : row[i]])),
     replied: Number(row[CAMPAIGN_FIELDS.length]) === 1,
   }));
-  return { campaigns: await listCampaigns(env, run, [...new Set(leads.map(lead => lead.strategy))]), leads };
+  const [campaigns, checks] = await Promise.all([
+    listCampaigns(env, run, [...new Set(leads.map(lead => lead.strategy))]), addressTests(env, run)]);
+  return { campaigns, leads, ...checks };
 }
 
 // ---- actions: each moves leads from the states it allows, and reports the ones it could not move ----
@@ -162,15 +166,17 @@ async function saveDraft(env, body, run) {
 }
 
 // Approved campaign mails waiting to be sent (the automatic send starts a run for them too).
-// A paused campaign's mails wait, so they do not count. The first form is for a database
-// that has no campaigns table yet.
-export const CAMPAIGN_SCHEDULED_SQL = "SELECT count(*) FROM research_campaign WHERE mail_status='Scheduled'";
+// A paused campaign's mails wait, and so do mails on hold for a test mail, so they do not count.
+// The first form is for a database that has no campaigns table yet.
+export const CAMPAIGN_SCHEDULED_SQL = `SELECT count(*) FROM research_campaign c WHERE mail_status='Scheduled'
+  AND NOT ${onHold('c.to_email')} AND NOT ${onHold('c.cc_email')}`;
 export const CAMPAIGN_SENDABLE_SQL = `${CAMPAIGN_SCHEDULED_SQL}
   AND strategy NOT IN (SELECT strategy FROM campaigns WHERE status <> 'Active')`;
 export async function campaignScheduled(env, run) {
-  try { return Number((await run(env, [[CAMPAIGN_SENDABLE_SQL]]))[0][0][0]) || 0; }
+  const count = async statement => Number((await readWithSchema(env, run, ADDRESS_TEST_SCHEMAS, [[statement]]))[0][0][0]) || 0;
+  try { return await count(CAMPAIGN_SENDABLE_SQL); }
   catch (error) {
     if (!/no such table: campaigns/i.test(String(error?.message || error))) throw error;
-    return Number((await run(env, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0]) || 0;
+    return count(CAMPAIGN_SCHEDULED_SQL);
   }
 }

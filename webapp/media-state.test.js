@@ -761,7 +761,7 @@ test('a campaign shows its own columns and words; the leads of another campaign 
     { strategy: 's18', id: 1, studio: 'Zeta', state: 'TX', registered: '2026-03-01 (filed)', mail_status: 'New', custom: {} },
     { strategy: 'pubs', id: 1, studio: 'Acme', mail_status: 'New', custom: { team_size: '12', country: 'Germany', notes: 'likes sims' } },
     { strategy: 'pubs', id: 2, studio: 'Bolt', mail_status: 'Sent', replied: true, sender: 'a@x.test', mail_template: 1, custom: { team_size: '4', country: 'France' } },
-    { strategy: 'pubs', id: 3, studio: 'Cedar', mail_status: 'Bounced', sender: 'a@x.test', mail_template: 2, custom: { team_size: '30', country: 'France' } },
+    { strategy: 'pubs', id: 3, studio: 'Cedar', mail_status: 'Bounced', sent_at: '2026-12-01 10:00:00', sender: 'a@x.test', mail_template: 2, custom: { team_size: '30', country: 'France' } },
   ])}`);
   const cols = () => Array.from(run('campCols(campNow()).map(c => c[1])'));
   run("campView.strategy='s18'");

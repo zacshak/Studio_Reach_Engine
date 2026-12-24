@@ -7,8 +7,10 @@ A campaign lead moves through the same states as a game, kept on its own row:
   verify   Every address of a Verifying lead is checked (cache, own SMTP check, then the
            paid verifier), one by one. Addresses that fail are dropped; the lead goes on
            with the ones that passed. To = the first valid address in research order,
-           Cc = at most one other valid address of an allowed type. No valid address:
-           the lead returns to New with email_issue set.
+           Cc = at most one other valid address of an allowed type. A chosen address the
+           checkers cannot settle gets a test mail first (address_probe.py) and the lead
+           waits in Verifying. No valid address: the lead returns to New with email_issue
+           set, or becomes Bounced when a test mail showed the address is dead.
   send     Runs after the Steam send in the same job, so Steam mails go first and campaign
            mails use the room left in the shared 24h account caps (both are counted in
            mail_send_log). Each sent mail is registered in direct_outreach, which is what
@@ -41,6 +43,7 @@ sys.path.insert(0, os.path.join(ROOT, "Leads_Reviewer"))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 import pipeline  # noqa: E402
+import address_probe  # noqa: E402
 
 # A Cc must be an address a pitch belongs in. Support inboxes open tickets, and a pitch
 # to a legal or press address reads as a blast.
@@ -167,15 +170,39 @@ def lead_addresses(strategy, lead_id):
 
 
 def _check(verifier, email, verify_one):
-    """'valid' / 'invalid' / 'unknown' and the reason, for one address."""
+    """'valid' / 'invalid' / 'unknown' and the reason, for one address; 'untested' when only a
+    test mail can tell, 'testing' while one is out."""
     if not pipeline.normalize_email(email):
         return "invalid", "not an email address"
     if placeholder_email(email):
         return "invalid", "placeholder address"
+    test = address_probe.get(email)
+    if test:
+        return address_probe.verdict(test)
     result, _cached = verify_one(verifier, email)
+    why = address_probe.reason_to_test(result) if address_probe.enabled() else None
+    if why:
+        return "untested", why
     verdict = str(result.get("result", "")).lower() if isinstance(result, dict) else ""
     reason = (result.get("reason", "") if isinstance(result, dict) else "") or ""
     return (verdict if verdict in ("valid", "invalid") else "unknown"), str(reason)[:200]
+
+
+def _choose(checked):
+    """(to, cc) from the checked addresses, where an address waiting for a test mail counts as
+    usable. An address no checker could reach, then one whose mail server is not answering, is
+    only taken when nothing better is left, and never as Cc."""
+    def rank(result, why):
+        if result == "valid" or (result == "untested" and why == "catch-all"):
+            return 1
+        if result == "testing":
+            return 3 if why.startswith("test mail not delivered") else 1
+        return 2 if result == "untested" else 0
+    for level in (1, 2, 3):
+        to, cc = choose_recipients([(e, k, "valid" if rank(r, w) == level else "no") for e, k, r, w in checked])
+        if to:
+            return to, cc if level == 1 else None
+    return None, None
 
 
 def verify_lead(strategy, lead_id, verifier, verify_one):
@@ -185,9 +212,20 @@ def verify_lead(strategy, lead_id, verifier, verify_one):
         result, reason = _check(verifier, email, verify_one)
         checked.append((email, kind, result, reason))
         print(f"  {strategy}:{lead_id} {email}: {result} ({reason})")
-    to, cc = choose_recipients([(e, k, r) for e, k, r, _ in checked])
-    dropped = [f"{e} ({r}: {why})" if why else f"{e} ({r})" for e, _k, r, why in checked if r != "valid"]
-    if to:
+    to, cc = _choose(checked)
+    state = {e: (r, why) for e, _k, r, why in checked}
+    waiting = [e for e in (to, cc) if e and state[e][0] in ("untested", "testing")]
+    if waiting:
+        for email in waiting:
+            if state[email][0] == "untested":
+                address_probe.queue(email, state[email][1], f"{strategy}:{lead_id}")
+        return "testing"
+    dropped = [f"{e} ({r}: {why})" if why else f"{e} ({r})" for e, _k, r, why in checked
+               if r not in ("valid", "untested", "testing")]
+    if not to and checked and all(r == "invalid" for _e, _k, r, _w in checked) and any(
+            why.startswith("test mail bounced") for _e, _k, _r, why in checked):
+        status, outcome, issue = "Bounced", "bounced", ("No working address: " + "; ".join(dropped))[:500]
+    elif to:
         status, outcome = "Accepted", "accepted"
         issue = ("Dropped: " + "; ".join(dropped))[:500] if dropped else None
     else:
@@ -197,6 +235,8 @@ def verify_lead(strategy, lead_id, verifier, verify_one):
                  + ("; ".join(dropped) or "no address on record"))[:500]
     with closing(pipeline._rw()) as conn:
         for email, _kind, result, reason in checked:
+            if result in ("untested", "testing"):
+                result, reason = "unknown", f"not needed, so not tested ({reason})"[:200]
             conn.execute("UPDATE research_campaign_email SET verify_result=?, verify_reason=?, "
                          "verified_at=CURRENT_TIMESTAMP WHERE strategy=? AND id=? AND email=?",
                          (result, reason, strategy, int(lead_id), email))
@@ -211,7 +251,7 @@ def verify_lead(strategy, lead_id, verifier, verify_one):
 def verify(verifier=None, verify_one=None):
     leads = verifying_leads()
     print(f"{len(leads)} campaign lead(s) waiting in Verifying")
-    stats = dict(accepted=0, no_mail=0, unverified=0, skipped=0, errors=0)
+    stats = dict(accepted=0, no_mail=0, unverified=0, testing=0, bounced=0, skipped=0, errors=0)
     if not leads:
         return stats
     if verify_one is None:
@@ -584,6 +624,11 @@ def send(*, dry_run=False, limit=None, deadline=float("inf"), wait_first=False, 
                         (target, 1 if no_recipient else 0, lead["strategy"], lead["id"]))
                     conn.commit()
             stats["rejected"] += 1
+            continue
+        held = pipeline.address_hold(lead["to"], lead["cc"])
+        if held:
+            print(f"HOLD {lead['strategy']}:{lead['id']}: {held}. Left Scheduled.")
+            stats["deferred"] += 1
             continue
         if dry_run:
             print(f"  [dry] {lead['strategy']}:{lead['id']} -> {lead['to']} cc {lead['cc']} | {lead['subject']!r}")

@@ -351,7 +351,7 @@ function persistWrites() { localStorage.setItem('sre_pending_writes', JSON.strin
 function showBanner() {
   const unresolved = failed.filter(item => !pendingCards.has(item[1].appid));
   $("#activity").textContent = pendingCards.size ? `Saving ${pendingCards.size} action(s)…` : writeBusy ? 'Saving…'
-    : verifyWatch.size ? `Verifying email of ${verifyWatch.size} game(s)… (about a minute)` : '';
+    : verifyWatch.size ? `Verifying email of ${verifyWatch.size} game(s)… (about a minute, or 10 when a test mail is needed)` : '';
   $("#banner").hidden = unresolved.length === 0 && !actionNotice;
   $("#retryWrites").hidden = unresolved.length === 0;
   $("#bannerText").textContent = [actionNotice, unresolved.length ? `${unresolved.length} unconfirmed action(s). ${unresolved.at(-1)[2] || 'Retry to confirm the saved action.'}` : ''].filter(Boolean).join(' ');
@@ -745,7 +745,7 @@ function render() {
       ${tab === 'passed' && card.folder && m && !m.missing && Array.isArray(m.images) && !m.images.includes('SpriteSheet_Screenshots.png') ? '<p>Screenshots are incomplete; accepting rebuilds them from Steam.</p>' : ''}
       ${review ? `<details><summary>Triage: ${escapeHtml(review.decision)}</summary><p>${escapeHtml(review.reason || "")}</p>${review.criteria ? `<p>Criteria: ${escapeHtml(review.criteria)}</p>` : ''}</details>` : ""}
       <div class="desc">${m ? escapeHtml(m.desc || "") : "Loading…"}</div>
-      ${mail}
+      ${gameTestHtml(card.appid)}${mail}
       <div class="nav">
         <button class="prev" aria-label="Previous game" title="Previous (←)" onclick="move(-1)">←</button><span>${i + 1} / ${list.length}</span><button class="next" aria-label="Next game" title="Next (→)" onclick="move(1)">→</button>
       </div>
@@ -958,6 +958,48 @@ function campResearch(x) {
   if (!x.mail_template) return '<div class="note">Researched, but no template could be chosen. Needs your decision.</div>';
   return `<div class="meta">Researched ${escapeHtml(fmtShort(x.researched_at))}${x.research_verdict === "no_recent_activity" ? " · no recent activity" : ""} · template ${x.mail_template} · waiting for a draft</div>`;
 }
+// ---- Test mails: a real mail to an address no checker can settle (Mail_Sender/address_probe.py) ----
+let campTests = [], campTestsPaused = null;
+// One plain sentence on where a test mail is.
+function testLine(t, paused) {
+  const at = t.sent_at ? fmtShort(t.sent_at) : "";
+  const refused = /^could not be checked/.test(t.why || "") ? "the normal check couldn't reach their server" : "their server says yes to every address";
+  const text = {
+    queued: `Test mail to ${t.email} is waiting to be sent (${refused})${paused ? `. Sending is paused until ${fmtShort(paused.until)}: ${paused.reason}` : ""}`,
+    sending: `Test mail to ${t.email} is being sent`,
+    waiting: `Test mail sent to ${t.email}, ${at}. Waiting 5 minutes for a bounce`,
+    ok: `Test mail to ${t.email} did not bounce (sent ${at})`,
+    delayed: `On hold: the test mail to ${t.email} has not been delivered yet (sent ${at}). Your mail goes out only if it doesn't bounce within 5 days`,
+    blocked: `On hold: their server refused the test mail to ${t.email}. ${t.detail || ""}`,
+    bounced: `Test mail to ${t.email} bounced. ${t.detail || ""}`,
+  }[t.status] || `Test mail to ${t.email}: ${t.status}`;
+  return text + (t.reply ? `. They answered: ${t.reply}` : "");
+}
+const testHtml = (t, paused) => `<div class="${["delayed", "blocked", "bounced"].includes(t.status) ? "note" : "meta"}">${escapeHtml(testLine(t, paused))}</div>`;
+// The tests of one campaign lead: its To and Cc, and any address tested for it.
+function campTestsOf(x) {
+  const mine = [x.to_email, x.cc_email].filter(Boolean).map((e) => e.trim().toLowerCase());
+  return campTests.filter((t) => mine.includes(t.email) || t.batch === `${x.strategy}:${x.id}`);
+}
+const campTestHtml = (x) => campTestsOf(x).map((t) => testHtml(t, campTestsPaused)).join("");
+async function testHistory(box, email) {
+  if (!box.open || box.dataset.loaded) return;
+  box.dataset.loaded = "1";
+  const list = box.querySelector("div");
+  try {
+    const r = await fetch(`/api/address-test?email=${encodeURIComponent(email)}`, { signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error(r.status);
+    const { events } = await r.json();
+    list.innerHTML = events.map((e) => `<div>${escapeHtml(fmtLong(e.at))}: <b>${escapeHtml(e.event)}</b>${e.detail ? ` ${escapeHtml(e.detail)}` : ""}</div>`).join("") || "Nothing recorded.";
+  } catch { delete box.dataset.loaded; list.textContent = "Could not load. Close and open again."; }
+}
+const testHistoryHtml = (t) => `<details data-email="${escapeHtml(t.email)}" ontoggle="testHistory(this, this.dataset.email)"><summary>Test mail history: ${escapeHtml(t.email)}</summary><div class="meta">Loading…</div></details>`;
+// A game's test mail while it is not ok (the state only carries those).
+function gameTestHtml(appid) {
+  const to = emailsOf(appid).split(",")[0].trim().toLowerCase();
+  const t = to && (S.tests || []).find((x) => x.email === to);
+  return t ? testHtml(t, S.testsPaused) + testHistoryHtml(t) : "";
+}
 function campRecipients(x) {
   return x.to_email ? `<div class="to">To: ${escapeHtml(x.to_email)}${x.cc_email ? ` · Cc: ${escapeHtml(x.cc_email)}` : ""}</div>` : "";
 }
@@ -977,7 +1019,7 @@ function paintCampStage() {
   box.innerHTML = `<div class="cstage"><span class="pill st-${stage}">${stage}</span>
     ${stage === "Rejected" ? `<div class="note">Rejected${x.reject_reason ? `: ${escapeHtml(x.reject_reason)}` : " (no reason given)"}</div>` : ""}
     ${campHeld(x) ? `<div class="note">⚠ Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}</div>` : ""}
-    ${campRecipients(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+    ${campRecipients(x)}${campTestHtml(x)}${campTestsOf(x).map(testHistoryHtml).join("")}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
     ${x.mail_subject && ["Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced"].includes(stage)
       ? `<details><summary>${escapeHtml(x.mail_subject)}</summary><div class="text" style="white-space:pre-wrap">${escapeHtml(x.mail_body || "")}</div></details>` : ""}
     ${x.sender ? `<div class="meta">From ${escapeHtml(x.sender)}${x.sent_at ? ` · ${escapeHtml(fmtLong(x.sent_at))}` : ""}</div>` : ""}
@@ -1003,7 +1045,7 @@ function renderCampStage(view) {
         <span class="pill direct">${escapeHtml(camp?.name || x.strategy)}</span>${camp && camp.status !== "Active" && ["Scheduled", "Drafted"].includes(stage)
           ? ` <span class="pill cs-${camp.status}" title="Approved mails of this campaign wait until it is Active again">${camp.status}: not sending</span>` : ""}</h3>
       <div class="meta">${escapeHtml(x.what_they_make || "")}</div>
-      ${campRecipients(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
+      ${campRecipients(x)}${campTestHtml(x)}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
       ${x.mail_subject && stage !== "Accepted" && stage !== "Verifying" ? `<div class="subj">${escapeHtml(x.mail_subject)}</div><div class="text">${escapeHtml(x.mail_body || "")}</div>` : ""}
       ${acts ? `<div class="acts">${acts}</div>` : ""}</div>`;
   };
@@ -1039,7 +1081,7 @@ async function loadCampaign() {
     const r = await fetch("/api/campaign", { signal: AbortSignal.timeout(30000), cache: "no-store" });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || r.status);
-    C = body.leads || []; CAMPS = body.campaigns || []; campError = ""; campVersion++;
+    C = body.leads || []; CAMPS = body.campaigns || []; campTests = body.tests || []; campTestsPaused = body.testsPaused || null; campError = ""; campVersion++;
   } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
   finally { campLoading = false; render(); }
   if (campReload) {
@@ -1096,10 +1138,11 @@ function campGoStage(stage, rejected = false) {
 function campStats(leads) {
   const n = Object.fromEntries(CAMP_STAGES.map((s) => [s, 0]));
   for (const x of leads) n[campStage(x)]++;
-  const out = n.Sent + n.Replied + n.Bounced;   // mails that left
+  const bounced = leads.filter((x) => campStage(x) === "Bounced" && x.sent_at).length;   // not a bounced test mail
+  const out = n.Sent + n.Replied + bounced;   // mails that left
   return { n, leads: leads.length - n.Rejected, todo: n.New, working: n.Verifying + n.Accepted + n.Drafted,
-    queued: n.Scheduled + n.Sending, out, replied: n.Replied, bounced: n.Bounced,
-    replyRate: out ? n.Replied / out : null, bounceRate: out ? n.Bounced / out : null };
+    queued: n.Scheduled + n.Sending, out, replied: n.Replied, bounced,
+    replyRate: out ? n.Replied / out : null, bounceRate: out ? bounced / out : null };
 }
 const pct = (v) => (v == null ? "–" : `${(v * 100).toFixed(v > 0 && v < 0.1 ? 1 : 0)}%`);
 let campNewName = "";
@@ -1409,7 +1452,7 @@ function paneAnalytics(pane, camp) {
       const groups = new Map();
       for (const x of leads) {
         const stage = campStage(x);
-        if (!["Sent", "Replied", "Bounced"].includes(stage)) continue;
+        if (!["Sent", "Replied", "Bounced"].includes(stage) || (stage === "Bounced" && !x.sent_at)) continue;
         const k = keyOf(x);
         const g = groups.get(k) || { sent: 0, replied: 0, bounced: 0 };
         g.sent++; if (stage === "Replied") g.replied++; if (stage === "Bounced") g.bounced++;
@@ -2077,7 +2120,7 @@ function saveWatch() { try { localStorage.setItem(VERIFY_KEY, JSON.stringify([..
 function issueText(issue) {
   if (issue.duplicate) return `${issue.email || 'This address'} already got a mail, for ${String(issue.reason || '').replace(/^already mailed: /, '')}. Not mailed again`;
   if (issue.kept) return `Couldn't verify ${issue.email || 'the email'}; try Accept again later`;
-  const why = { accept: 'failed verification', send: 'failed verification at send', bounce: 'bounced' }[issue.source] || 'was dropped';
+  const why = { accept: 'failed verification', send: 'failed verification at send', bounce: 'bounced', test: 'bounced the test mail' }[issue.source] || 'was dropped';
   return `${issue.email || 'Previous email'} ${why}`;
 }
 function watchVerification(appids) {

@@ -20,6 +20,8 @@ class VerifyAcceptedTest(unittest.TestCase):
                 patch.object(va.pipeline, "get_email_verification",
                              side_effect=lambda e: (cached or {}).get(e)), \
                 patch.object(va.pipeline, "cache_email_verification"), \
+                patch.object(va.address_probe, "get", return_value=None), \
+                patch.object(va.address_probe, "enabled", return_value=False), \
                 patch.object(va.pipeline, "reject_email",
                              side_effect=lambda a, **kw: calls["reject"].append((a, kw)) or "no_mail"), \
                 patch.object(va.pipeline, "finish_verification",
@@ -110,6 +112,8 @@ class DeadlineTest(unittest.TestCase):
         with patch.object(va, "VERIFY_SECONDS", 1), \
                 patch.object(va.pipeline, "verifying_rows", side_effect=[[(1, "slow@x.test", "seeded")], []]), \
                 patch.object(va.pipeline, "previous_mail_to", return_value=None), \
+                patch.object(va.address_probe, "get", return_value=None), \
+                patch.object(va.address_probe, "enabled", return_value=False), \
                 patch.object(va.pipeline, "get_email_verification", return_value=None), \
                 patch.object(va.pipeline, "cache_email_verification") as cache, \
                 patch.object(va.pipeline, "finish_verification") as finish, \

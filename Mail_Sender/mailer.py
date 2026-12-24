@@ -764,9 +764,10 @@ def main(dry_run=False, limit=None):
             # run counts too.
             try:
                 previous = pipeline.previous_mail_to(to, appid=appid)
+                held = pipeline.address_hold(to)
             except Exception as exc:
                 # Unchecked means unsent: never mail on a failed duplicate check.
-                print(f"DEFER {appid}: could not check earlier mails to {to}: {exc}. Left Scheduled.")
+                print(f"DEFER {appid}: could not check earlier mails or test mails to {to}: {exc}. Left Scheduled.")
                 stats["deferred"] += 1
                 continue
             if previous:
@@ -775,6 +776,10 @@ def main(dry_run=False, limit=None):
                     pipeline.hold_duplicate(appid, expected_email=raw, previous=previous,
                                             from_statuses=("Scheduled",))
                 stats["duplicate"] += 1
+                continue
+            if held:
+                print(f"HOLD {appid}: {held}. Left Scheduled.")
+                stats["deferred"] += 1
                 continue
             if not dry_run:
                 faulthandler.dump_traceback_later(MAIL_WATCHDOG_SECONDS, exit=True)
