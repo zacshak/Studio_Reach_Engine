@@ -17,7 +17,7 @@ test('replies of a direct outreach mail are named after its studio; games keep t
       VALUES (2, 'Strategy 12', 'Studio Two', 'Ann', 'jobs@two.co', 'me@x.co', '<m@x>', '2026-12-08T11:45:05Z');
     INSERT INTO mail_replies(reply_id, appid, received_at, status, direction) VALUES
       ('<g>', 2, '2026-12-08T10:00:00Z', 'unread', 'in'), ('<d>', -2, '2026-12-09T10:00:00Z', 'unread', 'in');`);
-  const rows = db.prepare(REPLIES_SQL).all().map(r => Object.values(r));
+  const rows = JSON.parse(Object.values(db.prepare(REPLIES_SQL).get(1, 0))[0]).sort((a, b) => a[1] - b[1]);
   assert.deepEqual(rows.map(r => [r[1], r[2], r[15], r[16], r[17]]), [
     [-2, 'Studio Two', 'Strategy 12', 'Ann', 'jobs@two.co'],     // same id 2, but never mixed up with game 2
     [2, 'Game Two', null, null, null]]);

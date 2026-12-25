@@ -15,7 +15,7 @@ export const REVIEW_SCHEMA = `CREATE TABLE IF NOT EXISTS reply_reviews (
 // replied: we answered · skipped: chose not to answer (e.g. unpaid offer) · no_action: nothing to answer
 // (auto-reply, polite no, we already wrote last) · follow_up: nudge them on or after follow_up_after
 export const REVIEW_DECISIONS = ['replied', 'skipped', 'no_action', 'follow_up'];
-export const REVIEWS_SQL = 'SELECT appid, reviewed_at, reviewed_through, decision, follow_up_after, note FROM reply_reviews';
+export const REVIEWS_SQL = 'SELECT appid, reviewed_at, reviewed_through, decision, follow_up_after, note FROM reply_reviews WHERE abs(appid) % ? = ?';
 
 // reviewed_through defaults to the newest stored message of that game (the review covers everything
 // seen so far). GROUP BY yields no row for a game with no conversation, so the upsert is a no-op

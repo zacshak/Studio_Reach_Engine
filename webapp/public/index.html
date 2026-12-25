@@ -583,7 +583,7 @@ async function load({ background = false } = {}) {
   noMail = new Set(S.noMail);
   Q = queues();
   render();
-  if (tab === "replies" && R !== null) loadReplies();   // keep statuses fresh on auto-refresh
+  if (tab === "replies" && (R !== null || repliesError)) loadReplies();   // keep statuses fresh on auto-refresh
   if (tab === "replies") loadReplyCheck();              // and whether a reply check is running
 }
 
@@ -1235,13 +1235,28 @@ function paintCampStage() {
     ${campHeld(x) ? `<div class="note">⚠ Already in the Steam tracker${x.tracker_match ? `: ${escapeHtml(x.tracker_match)}` : ""}</div>` : ""}
     ${campRecipients(x)}${campTestHtml(x)}${testHistoryHtml(campTestsOf(x))}${campResearch(x)}${x.email_issue ? `<div class="note">${escapeHtml(x.email_issue)}</div>` : ""}
     ${x.mail_subject && ["Drafted", "Scheduled", "Sending", "Sent", "Replied", "Bounced"].includes(stage)
-      ? `<details><summary>${escapeHtml(x.mail_subject)}</summary><div class="text" style="white-space:pre-wrap">${escapeHtml(x.mail_body || "")}</div></details>` : ""}
+      ? `<details ${x.mail_body == null ? `data-key="${key}" ontoggle="campMail(this)"` : ""}><summary>${escapeHtml(x.mail_subject)}</summary><div class="text" style="white-space:pre-wrap">${escapeHtml(x.mail_body ?? "Loading…")}</div></details>` : ""}
     ${x.sender ? `<div class="meta">From ${escapeHtml(x.sender)}${x.sent_at ? ` · ${escapeHtml(fmtLong(x.sent_at))}` : ""}</div>` : ""}
     ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}</div>`;
 }
 // A load asked for while one is running would return the state from before a change just
 // made (an Approve click during the 45 s refresh), so it waits and then loads again.
 let campReload = null;
+// The leads arrive as rows of values, in the order of `fields`.
+const campRowsToLeads = ({ fields = [], rows = [] }) => rows.map((row) => {
+  const lead = {};
+  for (let i = 0; i < fields.length; i++) lead[fields[i]] = row[i];
+  lead.replied = !!lead.replied;
+  return lead;
+}).sort((a, b) => (a.strategy < b.strategy ? -1 : a.strategy > b.strategy ? 1 : a.id - b.id));
+// The text of a mail that already went out is read when it is opened.
+async function campMail(box) {
+  if (!box.open || box.dataset.loaded) return;
+  box.dataset.loaded = "1";
+  const [strategy, id] = box.dataset.key.split(":"), text = box.querySelector("div");
+  try { text.textContent = (await getAgain(`/api/campaign/mail?strategy=${encodeURIComponent(strategy)}&id=${id}`)).mail_body || "(no text)"; }
+  catch { delete box.dataset.loaded; text.textContent = "Could not load. Close and open again."; }
+}
 async function loadCampaign() {
   if (campLoading) {
     campReload ||= new Promise((resolve) => { campReloadDone = resolve; });
@@ -1249,10 +1264,8 @@ async function loadCampaign() {
   }
   campLoading = true;
   try {
-    const r = await fetch("/api/campaign", { signal: AbortSignal.timeout(30000), cache: "no-store" });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || r.status);
-    C = body.leads || []; CAMPS = body.campaigns || []; campTests = body.tests || []; campTestsPaused = body.testsPaused || null; campError = ""; campVersion++;
+    const [body, ...more] = await getParts("/api/campaign");
+    C = body.leads || campRowsToLeads({ fields: body.fields, rows: [body, ...more].flatMap((p) => p.rows) }); CAMPS = body.campaigns || []; campTests = body.tests || []; campTestsPaused = body.testsPaused || null; campError = ""; campVersion++;
   } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
   finally { campLoading = false; render(); }
   if (campReload) {
@@ -1836,6 +1849,27 @@ function mdHtml(source) {
 }
 
 // ---- Replies view: one conversation per game -> the whole thread in order -> back ----
+// A read that is tried again when the server could not answer it: the connection failed, or a 5xx.
+async function getAgain(url, waits = [1000, 3000]) {
+  for (let i = 0; ; i++) {
+    let failure;
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(30000), cache: "no-store" });
+      const body = await r.json().catch(() => ({}));
+      if (r.ok) return body;
+      failure = new Error(body.error || r.status);
+      if (r.status < 500) throw Object.assign(failure, { final: true });
+    } catch (e) { failure = e; }
+    if (failure.final || i >= waits.length) throw failure;
+    await new Promise((resolve) => setTimeout(resolve, waits[i]));
+  }
+}
+// A long list comes in parts, one request each; the first answer says how many there are.
+async function getParts(url) {
+  const first = await getAgain(url);
+  const more = Array.from({ length: (first.parts || 1) - 1 }, (_, i) => getAgain(`${url}?part=${i + 1}`));
+  return [first, ...await Promise.all(more)];
+}
 let R = null;                 // /api/replies conversations, latest activity first (null until loaded)
 let openReply = null;         // appid of the open conversation, or null for the list
 let repliesError = "", repliesLoading = false;
@@ -1891,13 +1925,42 @@ async function loadReplies() {
   if (repliesLoading) return;
   repliesLoading = true;
   try {
-    const r = await fetch("/api/replies", { signal: AbortSignal.timeout(30000), cache: "no-store" });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || r.status);
-    R = body.conversations || []; repliesError = "";
-  } catch (e) { repliesError = `Could not load replies: ${e.message}`; }
+    R = (await getParts("/api/replies")).flatMap((p) => p.conversations || []); repliesError = "";
+    if (replyQuery.trim()) searchMailText();
+  } catch (e) { repliesError = R ? `Could not refresh the replies (${e.message}). This is the last list that loaded.` : `Could not load replies: ${e.message}`; }
   finally { repliesLoading = false; render(); }
 }
+// The list has only the start of each mail ("cut") and not our pitch: both are read when the
+// conversation is opened. Kept until the conversation changes.
+const threads = new Map();     // appid -> { version, bodies: Map(reply_id -> text), our_body, loading, error }
+const threadVersion = (c) => `${c.messages.length}|${c.last_at}`;
+function threadOf(c) {
+  const t = threads.get(c.appid);
+  return t?.version === threadVersion(c) ? t : null;
+}
+async function loadThread(c) {
+  const t = { version: threadVersion(c), bodies: new Map(), loading: true };
+  threads.set(c.appid, t);
+  try {
+    const body = await getAgain(`/api/replies/thread?appid=${c.appid}`);
+    for (const m of body.messages || []) t.bodies.set(m.reply_id, m.body);
+    t.our_body = body.our_body ?? null;
+  } catch (e) { t.error = e.message; }
+  t.loading = false;
+  if (tab === "replies") replyRepaint();
+}
+function needThread(c) {
+  if (c && c.our_body === undefined && !threadOf(c) && (oursOpen || c.messages.some((m) => m.cut))) loadThread(c);
+}
+function retryThread(appid) { threads.delete(appid); replyRepaint(); }
+function togglePitch(box, appid) {
+  oursOpen = box.open;
+  const c = R?.find((x) => x.appid === appid);
+  if (oursOpen && c?.our_body === undefined && !threadOf(c)) loadThread(c);
+}
+const threadWait = (c) => threadOf(c)?.error
+  ? `<p class="warnc">Could not load the full mail. <button class="btn" onclick="retryThread(${c.appid})">Try again</button></p>`
+  : '<p class="meta">Loading the full mail…</p>';
 // unread: a studio message is unread · read: you've read it, your turn · replied: you sent the last message
 const STATUS_LABEL = { unread: "Unread", read: "Needs reply", replied: "Replied" };
 function convStatus(c) {
@@ -1977,36 +2040,38 @@ async function refreshReplies() {
   renderedHTML = null; render();
 }
 function messageHtml(c, m) {
-  const mine = m.direction === "out";
+  const mine = m.direction === "out", full = threadOf(c)?.bodies.get(m.reply_id);
   const who = mine ? `You (${c.mailbox})` : (m.from_name ? `${m.from_name} <${m.from_addr}>` : m.from_addr || "");
   return `<div class="rmsg ${mine ? "mine" : "theirs"} ${!mine && m.status === "unread" ? "unread" : ""}">
       <div class="rhead"><h3>${mine ? "You" : escapeHtml(m.from_name || m.from_addr || "Studio")}</h3>${
         !mine && m.status === "unread" ? '<span class="pill unread">Unread</span>' : ""}</div>
       <div class="hdr">From ${escapeHtml(who)} · ${escapeHtml(fmtLong(m.received_at))}<br>${escapeHtml(m.subject || "")}</div>
-      <div class="text">${escapeHtml(m.body || "(no text)")}</div></div>`;
+      <div class="text">${escapeHtml((full ?? m.body) || "(no text)")}${m.cut && full == null ? "…" : ""}</div>${m.cut && full == null ? threadWait(c) : ""}</div>`;
 }
 function renderReplies(view) {
   if (replyCheck === null && !replyCheckLoading && !replyCheckError) loadReplyCheck();
   if (R === null) {
     if (!repliesLoading && !repliesError) loadReplies();
-    paint(view, `<div class="empty">${escapeHtml(repliesError || "Loading replies…")}</div>`);
+    paint(view, `<div class="empty">${repliesError && !repliesLoading
+      ? `${escapeHtml(repliesError)}<br><button class="btn" onclick="loadReplies();render()">Try again</button>` : "Loading replies…"}</div>`);
     return;
   }
   paint(view, replyPageHtml(shownReplies()));
 }
 function replyDetailHtml(c) {
   if (!c) return ["", ""];
-  const status = convStatus(c);
+  needThread(c);
+  const status = convStatus(c), thread = threadOf(c), pitch = c.our_body === undefined ? thread?.our_body : c.our_body;
   const unread = c.messages.some((m) => m.direction !== "out" && m.status === "unread");
   return [`<h2>${escapeHtml(c.game_name || String(c.appid))}</h2>
     <div class="sub"><span class="pill ${status}">${STATUS_LABEL[status]}</span> · ${c.messages.length} message${c.messages.length === 1 ? "" : "s"} after your pitch · ${
       c.kind === "direct" ? directTag(c) : `<a href="https://store.steampowered.com/app/${c.appid}/" target="_blank" rel="noopener">Steam page</a>`} · came to ${escapeHtml(c.mailbox)}</div>
     ${c.kind === "direct" ? "" : socialsHtml(c.appid)}
     ${reviewBox(c)}
-    <details class="rmsg mine ours" ${oursOpen ? "open" : ""} ontoggle="oursOpen=this.open"><summary><h3>Your pitch</h3>
+    <details class="rmsg mine ours" ${oursOpen ? "open" : ""} ontoggle="togglePitch(this,${c.appid})"><summary><h3>Your pitch</h3>
       <span class="hdr">From ${escapeHtml(c.mailbox)} · ${escapeHtml(fmtLong(c.our_sent_at))}</span></summary>
       <div class="hdr">${escapeHtml(c.our_subject || "")}</div>
-      <div class="text">${escapeHtml(c.our_body || "(your original mail was not found in Sent)")}</div></details>
+      ${pitch === undefined ? threadWait(c) : `<div class="text">${escapeHtml(pitch || "(your original mail was not found in Sent)")}</div>`}</details>
     ${c.messages.map((m) => messageHtml(c, m)).join("")}`,
     unread ? `<button class="btn go" ${writeBusy ? "disabled" : ""} onclick="markConversationRead(${c.appid})">Mark as read</button>` : ""];
 }
@@ -2015,6 +2080,21 @@ function replyDetailHtml(c) {
 // pitch text itself is left out: it is the same template in every conversation. Case does
 // not matter.
 let replyQuery = "";
+// The rest of a cut mail is searched by the server; `mailHits` has its answer for each word.
+let mailHits = {}, mailSearch = "", mailSearchTimer = null;   // mailSearch: "" done | "busy" | "failed"
+const asciiLower = (s) => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+async function searchMailText() {
+  const query = replyQuery;
+  let state = "";
+  try {
+    const words = query.split(/\s+/).filter(Boolean).map((w) => `w=${encodeURIComponent(asciiLower(w))}`);
+    const body = await getAgain(`/api/replies/search?${words.join("&")}`);
+    if (query !== replyQuery) return;                       // typed on since: a newer search answers
+    mailHits = Object.fromEntries(Object.entries(body.words || {}).map(([w, ids]) => [w, new Set(ids)]));
+  } catch { if (query !== replyQuery) return; state = "failed"; }
+  mailSearch = state;
+  repaintSearch();
+}
 function replyText(c) {
   return [c.game_name, c.appid, c.campaign, c.contact, c.outreach_email, c.mailbox, c.our_subject, c.review?.note,
     ...c.messages.flatMap((m) => [m.from_name, m.from_addr, m.subject, m.body])].filter((v) => v != null && v !== "").join("\n").toLowerCase();
@@ -2024,13 +2104,16 @@ function shownReplies() {
   const list = sortedReplies().filter((c) => source === "all" || (source === "campaign") === (c.kind === "direct"));
   // a search looks through every conversation, read or not
   if (!words.length && replyShow === "unread") return list.filter((c) => convStatus(c) === "unread");
-  return words.length ? list.filter((c) => { const text = replyText(c); return words.every((w) => text.includes(w)); }) : list;
+  const typed = replyQuery.split(/\s+/).filter(Boolean).map(asciiLower);
+  return words.length ? list.filter((c) => { const text = replyText(c); return words.every((w, i) => text.includes(w) || mailHits[typed[i]]?.has(c.appid)); }) : list;
 }
 function replyCountText(shown) {
   const unread = shown.filter((x) => convStatus(x) === "unread").length;
   const toReview = shown.filter((x) => (x.review_state || "unreviewed") !== "reviewed").length;
   const total = replyQuery.trim() ? `${shown.length} of ${R.length} conversations match` : `${shown.length} conversation${shown.length === 1 ? "" : "s"}`;
-  return `${total} · ${unread} unread · ${toReview} to review`;
+  const search = !replyQuery.trim() ? "" : mailSearch === "busy" ? " · searching the full mails…"
+    : mailSearch === "failed" ? " · could not search the full mails, only the start of each" : "";
+  return `${total} · ${unread} unread · ${toReview} to review${search}`;
 }
 function replyRowsHtml(shown) {
   if (!R.length) return '<div class="empty">No replies yet.</div>';
@@ -2072,6 +2155,16 @@ function setReplySource(src) { source = src; openReply = null; detailOpen = fals
 function setReplyQuery(value) {
   replyQuery = String(value ?? "");
   openReply = null;
+  if (R === null) return;
+  clearTimeout(mailSearchTimer);
+  mailSearch = "";
+  if (replyQuery.trim() && R.some((c) => c.messages.some((m) => m.cut))) {
+    mailSearch = "busy";
+    mailSearchTimer = setTimeout(searchMailText, 300);
+  }
+  repaintSearch();
+}
+function repaintSearch() {
   if (tab !== "replies" || R === null) return;
   const shown = shownReplies(), count = $("#replyCount"), rows = $("#replyRows"), detail = $("#replyDetail");
   if (!count || !rows || !detail) { replyRepaint(); return; }

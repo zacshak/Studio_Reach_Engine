@@ -1,10 +1,11 @@
+import { DatabaseSync } from 'node:sqlite';
 import { REVIEW_SCHEMA, REVIEWS_SQL } from './reviews.js';
 import { DIRECT_SCHEMA } from './direct.js';
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  approveStmt, VIEW_SQL, homeCounts, sql, updateJSON, REPLIES_SQL, repliesList, MARK_READ_SQL,
+  approveStmt, VIEW_SQL, homeCounts, sql, updateJSON, REPLIES_SQL, PREVIEW_CHARS, REPLY_PARTS, repliesList, replyThread, searchReplies, MARK_READ_SQL,
   MARK_CONVERSATION_READ_SQL, conversations, conversationStatus, hranaStmt,
 } from "./worker.js";
 import worker from "./worker.js";
@@ -343,17 +344,17 @@ test('replies list groups every message of a game into one conversation, in orde
     'meshak@xrevise.cc', direction === 'out' ? 'Meshak' : 'Michal', from, 'Re: FixIt', when, status, body,
     direction === 'out' ? null : 'FixIt?', direction === 'out' ? null : 'hey', direction === 'out' ? null : '2026-11-12T12:30:34Z',
     '2026-11-22 10:00:00', direction];
-  const run = async (_env, stmts) => { asked = stmts; return [[   // newest first, as REPLIES_SQL orders them
+  const run = async (_env, stmts) => { asked = stmts; return [[[JSON.stringify([   // SQLite answers with one JSON text
     [...row('<d1@x>', -3, '2026-11-18T09:00:00Z', 'unread', 'We are hiring.', 'in', 'jobs@studio.co').slice(0, 2), 'Studio Co',
       ...row('<d1@x>', -3, '2026-11-18T09:00:00Z', 'unread', 'We are hiring.', 'in', 'jobs@studio.co').slice(3), 'Strategy 12', 'Ann', 'jobs@studio.co'],
     row('<r2@x>', 7, '2026-11-21T09:00:00Z', 'unread', 'Thanks, looking now.', 'in'),
     row('<f@me>', 7, '2026-11-20T09:00:00Z', 'sent', 'Here is my portfolio', 'out', 'meshak@xrevise.cc'),
     row('<o@x>', 8, '2026-11-19T15:00:00Z', 'read', 'Hello', null),          // legacy row: no direction
-    row('<r1@x>', 7, '2026-11-19T14:32:54Z', 'replied', 'Send me your portfolio.', 'in')],
+    row('<r1@x>', 7, '2026-11-19T14:32:54Z', 'replied', 'Send me your portfolio.', 'in')])]],
     [['7', '2026-11-20T10:00:00Z', '2026-11-20T09:00:00Z', 'replied', null, 'sent portfolio']]]; };
   const { conversations: list } = await repliesList({}, run);
   // reads only: a CREATE TABLE in this request would wait for the database's write lock
-  assert.deepEqual(asked, [[REPLIES_SQL], [REVIEWS_SQL]]);
+  assert.deepEqual(asked, [[REPLIES_SQL, REPLY_PARTS, 0], [REVIEWS_SQL, REPLY_PARTS, 0]]);
   assert.equal(list[0].review.decision, 'replied');
   assert.equal(list[0].review_state, 'new_activity');                     // the studio wrote again after the review
   assert.equal(list[1].review, null);
@@ -369,7 +370,7 @@ test('replies list groups every message of a game into one conversation, in orde
   assert.deepEqual(fix.messages.map(m => [m.reply_id, m.direction]), [['<r1@x>', 'in'], ['<f@me>', 'out'], ['<r2@x>', 'in']]);
   assert.equal(fix.status, 'unread');
   assert.equal(fix.unread, 1);
-  assert.equal(fix.our_body, 'hey');
+  assert.ok(!('our_body' in fix));                                        // read when the conversation is opened
   assert.equal(fix.our_subject, 'FixIt?');
   assert.equal(fix.last_direction, 'in');
   assert.equal(list[1].messages[0].direction, 'in');
@@ -397,7 +398,7 @@ test('replies list creates its tables only when one is missing, then reads again
     if (!created) throw new Error('SQLite error: no such table: reply_reviews');
     return [[], []];
   };
-  assert.deepEqual(await repliesList({}, run), { conversations: [] });
+  assert.deepEqual(await repliesList({}, run), { parts: REPLY_PARTS, conversations: [] });
   assert.deepEqual(calls, [[REPLIES_SQL, REVIEWS_SQL], [REVIEW_SCHEMA, DIRECT_SCHEMA], [REPLIES_SQL, REVIEWS_SQL]]);
   // any other failure is passed on untouched, with no table creation
   const failing = [];
@@ -452,4 +453,29 @@ test('null and undefined args go to Turso as SQL NULL, never the text "null"', (
   assert.deepEqual(hranaStmt(['Q', null, undefined, 5, 'x', 0, '']).args, [
     { type: 'null' }, { type: 'null' }, { type: 'integer', value: '5' }, { type: 'text', value: 'x' },
     { type: 'integer', value: '0' }, { type: 'text', value: '' }]);
+});
+
+test('the replies list has the start of each mail; one conversation and the search have all of it', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE scrape_tracker(appid INTEGER PRIMARY KEY, game_name TEXT);
+    CREATE TABLE mail_replies(reply_id TEXT PRIMARY KEY, appid INTEGER, mailbox TEXT, from_name TEXT, from_addr TEXT,
+      subject TEXT, received_at TEXT, status TEXT, body TEXT, our_subject TEXT, our_body TEXT, our_sent_at TEXT, updated_at TEXT, direction TEXT);
+    ${DIRECT_SCHEMA}; ${REVIEW_SCHEMA}; INSERT INTO scrape_tracker VALUES (7, 'FixIt'), (8, 'Other')`);
+  const add = db.prepare("INSERT INTO mail_replies(reply_id, appid, received_at, status, body, our_subject, our_body, direction) VALUES (?,?,?,?,?,?,?,?)");
+  const long = `${'a "quoted" line\n'.repeat(40)}ZEBRA at the end`;
+  add.run('<1>', 7, '2026-12-01T10:00:00Z', 'read', long, 'hi', 'the whole pitch', 'in');
+  add.run('<2>', 7, '2026-12-02T10:00:00Z', 'sent', 'short answer', null, null, 'out');
+  add.run('<3>', 8, '2026-12-03T10:00:00Z', 'unread', null, null, null, 'in');
+  const run = async (_env, stmts) => stmts.map(([query, ...args]) => db.prepare(query).all(...args).map(row => Object.values(row)));
+  const parts = await Promise.all(Array.from({ length: REPLY_PARTS }, (_, part) => repliesList({}, run, String(part))));
+  const list = parts.flatMap(p => p.conversations).sort((a, b) => b.appid - a.appid);
+  for (const bad of ['-1', String(REPLY_PARTS), 'x', '1.5']) await assert.rejects(repliesList({}, run, bad), /no such part/);
+  assert.deepEqual(list.map(c => [c.appid, c.our_subject, 'our_body' in c]), [[8, null, false], [7, 'hi', false]]);
+  assert.deepEqual(list[1].messages.map(m => [m.body, m.cut]), [[long.slice(0, PREVIEW_CHARS), true], ['short answer', undefined]]);
+  assert.deepEqual(await replyThread({}, '7', run), { our_body: 'the whole pitch',
+    messages: [{ reply_id: '<1>', body: long }, { reply_id: '<2>', body: 'short answer' }] });
+  assert.deepEqual(await replyThread({}, 99, run), { our_body: null, messages: [] });
+  await assert.rejects(replyThread({}, 'x', run), /invalid appid/);
+  assert.deepEqual(await searchReplies({}, ['Zebra', 'SHORT', '100%', ''], run), { words: { zebra: [7], short: [7], '100%': [] } });
+  assert.deepEqual(await searchReplies({}, [], run), { words: {} });
 });
