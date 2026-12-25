@@ -177,7 +177,7 @@ const REPLIES_FROM = `FROM mail_replies r LEFT JOIN scrape_tracker s ON s.appid=
 export const PREVIEW_CHARS = 300;
 export const REPLIES_SQL = `SELECT json_group_array(json_array(${replyColumns(`substr(r.body,1,${PREVIEW_CHARS})`,
   "CASE WHEN coalesce(r.our_body,'')<>'' THEN 1 END", `length(r.body)>${PREVIEW_CHARS}`)})) ${REPLIES_FROM} WHERE abs(r.appid) % ? = ?`;
-export const REPLY_PARTS = 4;
+export const REPLY_PARTS = 7;   // Steam numbers are multiples of 10: 4 or 5 would fill some parts and not others
 export const REPLY_THREAD_SQL = `SELECT ${replyColumns('r.body', 'r.our_body', '0 AS cut')} ${REPLIES_FROM} WHERE r.appid=?`;
 const REPLY_FIELDS = ['reply_id', 'appid', 'game_name', 'mailbox', 'from_name', 'from_addr', 'subject',
   'received_at', 'status', 'body', 'our_subject', 'our_body', 'our_sent_at', 'updated_at', 'direction',
