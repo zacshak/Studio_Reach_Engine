@@ -6,7 +6,7 @@
 // A lead's write-up, when it has one, is a markdown file in the media bucket (details_key).
 import { CAMPAIGNS_SCHEMA, listCampaigns } from './campaigns.js';
 import { ADDRESS_TEST_SCHEMAS, addressTests, onHold } from './address-tests.js';
-import { readWithSchema } from './schema.js';
+import { readWithSchema, listPart } from './schema.js';
 
 export const CAMPAIGN_SCHEMA = `CREATE TABLE IF NOT EXISTS research_campaign (
   strategy TEXT NOT NULL, id INTEGER NOT NULL, studio TEXT NOT NULL, best_email TEXT, email_type TEXT,
@@ -62,9 +62,16 @@ export const CAMPAIGN_FIELDS = ['strategy', 'id', 'studio', 'best_email', 'email
 const NUMBERS = new Set(['id', 'emails_found', 'direct_id', 'mail_template']);
 
 // replied: the studio answered the sent mail (the reply scan stores it under the key -direct_id)
-export const CAMPAIGN_SQL = `SELECT ${CAMPAIGN_FIELDS.map(f => 'c.' + f).join(', ')},
-  EXISTS (SELECT 1 FROM mail_replies r WHERE c.direct_id IS NOT NULL AND r.appid = -c.direct_id AND r.direction <> 'out')
-  FROM research_campaign c ORDER BY c.strategy, c.id`;
+// SQLite builds the rows as one JSON text and the Worker passes it on as it is: unpacking 36 values
+// of 2,000 leads here ran it into its CPU limit (a 503). The page turns the rows into leads.
+// The text of a mail is included only while it waits to go out; campaignMail reads the others.
+const column = f => f === 'custom' ? "json(CASE WHEN json_valid(c.custom) THEN CASE WHEN json_type(c.custom)='object' THEN c.custom ELSE '{}' END ELSE '{}' END)"
+  : f === 'mail_body' ? "CASE WHEN c.mail_status IN ('Drafted','Scheduled','Sending') THEN c.mail_body END"
+  : NUMBERS.has(f) ? `CAST(c.${f} AS INTEGER)` : 'c.' + f;
+export const CAMPAIGN_SQL = `SELECT json_group_array(json_array(${CAMPAIGN_FIELDS.map(column).join(', ')},
+  EXISTS (SELECT 1 FROM mail_replies r WHERE c.direct_id IS NOT NULL AND r.appid = -c.direct_id AND r.direction <> 'out')))
+  FROM research_campaign c WHERE c.id % ? = ?`;
+export const CAMPAIGN_PARTS = 6;
 
 export function parseCustom(text) {
   try {
@@ -73,16 +80,23 @@ export function parseCustom(text) {
   } catch { return {}; }
 }
 
-export async function campaignList(env, run) {
-  const [rows] = await withCampaignSchema(env, run, () => run(env, [[CAMPAIGN_SQL]]));
-  const leads = rows.map(row => ({
-    ...Object.fromEntries(CAMPAIGN_FIELDS.map((k, i) =>
-      [k, k === 'custom' ? parseCustom(row[i]) : row[i] == null ? null : NUMBERS.has(k) ? Number(row[i]) : row[i]])),
-    replied: Number(row[CAMPAIGN_FIELDS.length]) === 1,
-  }));
-  const [campaigns, checks] = await Promise.all([
-    listCampaigns(env, run, [...new Set(leads.map(lead => lead.strategy))]), addressTests(env, run)]);
-  return { campaigns, leads, ...checks };
+// The answer of /api/campaign, as JSON text: {parts, fields, rows}, and in the first part also
+// {campaigns, tests, testsPaused}.
+export async function campaignList(env, run, asked = 0) {
+  const part = listPart(asked, CAMPAIGN_PARTS);
+  const [rows, strategies] = await withCampaignSchema(env, run, () =>
+    run(env, [[CAMPAIGN_SQL, CAMPAIGN_PARTS, part], ['SELECT DISTINCT strategy FROM research_campaign']]));
+  const [campaigns, checks] = part ? [] : await Promise.all([
+    listCampaigns(env, run, strategies.map(row => row[0])), addressTests(env, run)]);
+  const head = JSON.stringify({ parts: CAMPAIGN_PARTS, campaigns, ...checks, fields: [...CAMPAIGN_FIELDS, 'replied'] });
+  return `${head.slice(0, -1)},"rows":${rows[0]?.[0] || '[]'}}`;
+}
+
+// The mail text of one lead.
+export async function campaignMail(env, lead, run) {
+  const [[strategy, id]] = leadKeys({ leads: [lead] });
+  const [rows] = await run(env, [['SELECT mail_body FROM research_campaign WHERE strategy=? AND id=?', strategy, id]]);
+  return { mail_body: rows[0]?.[0] ?? null };
 }
 
 // ---- actions: each moves leads from the states it allows, and reports the ones it could not move ----

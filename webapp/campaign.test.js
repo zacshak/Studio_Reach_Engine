@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { campaignList, campaignAct, CAMPAIGN_FIELDS, CAMPAIGN_SCHEMA, CAMPAIGN_COLUMNS, CAMPAIGN_SCHEDULED_SQL } from './campaign.js';
+import { campaignLeads } from './test-helpers.js';
+import { campaignMail, campaignAct, CAMPAIGN_FIELDS, CAMPAIGN_SCHEMA, CAMPAIGN_COLUMNS, CAMPAIGN_SCHEDULED_SQL } from './campaign.js';
 import { autoSend } from './autosend.js';
 import { ADDRESS_TEST_SCHEMAS, addressHistory } from './address-tests.js';
 
@@ -28,7 +29,7 @@ test('leads come back as named fields, with the mail stage and whether the studi
   add(7, { emails_found: 2, mail_status: 'Sent', direct_id: 31 });
   add(8);
   db.exec("INSERT INTO mail_replies (reply_id, appid, direction) VALUES ('a', -31, 'in'), ('b', -99, 'in')");
-  const { leads } = await campaignList({}, sql);
+  const { leads } = await campaignLeads({}, sql);
   assert.deepEqual(Object.keys(leads[0]), [...CAMPAIGN_FIELDS, 'replied']);
   assert.deepEqual([leads[0].id, leads[0].emails_found, leads[0].mail_status, leads[0].replied], [7, 2, 'Sent', true]);
   assert.deepEqual([leads[1].mail_status, leads[1].replied, leads[1].website], ['New', false, null]);
@@ -108,7 +109,7 @@ test('a missing table is created with every column, then the read is repeated', 
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE TABLE mail_replies (reply_id TEXT PRIMARY KEY, appid INTEGER NOT NULL, direction TEXT NOT NULL DEFAULT 'in')");
   const sql = async (_env, stmts) => stmts.map(([query, ...args]) => db.prepare(query).all(...args).map(row => Object.values(row)));
-  assert.deepEqual(await campaignList({}, sql), { campaigns: [], leads: [], tests: [], testsPaused: null });
+  assert.deepEqual(await campaignLeads({}, sql), { campaigns: [], leads: [], tests: [], testsPaused: null });
 });
 
 test('automatic send starts a run when only campaign mails are approved', async () => {
@@ -141,7 +142,7 @@ test('test mails come with the leads, a held mail is not sendable, and the histo
     INSERT INTO address_test_state VALUES (1, datetime('now','+1 hour'), 'daily limit');
     INSERT INTO address_test_log(email, event, detail) VALUES ('hi@s1.test','sent',''),('hi@s1.test','read',''),('hi@s1.test','waiting','still trying')`);
   assert.equal((await sql({}, [[CAMPAIGN_SCHEDULED_SQL]]))[0][0][0], 1);
-  const { tests, testsPaused } = await campaignList({}, sql);
+  const { tests, testsPaused } = await campaignLeads({}, sql);
   assert.deepEqual(tests.map(t => [t.email, t.status]).sort(), [['cc@s2.test', 'blocked'], ['hi@s1.test', 'waiting'], ['hi@s3.test', 'ok']]);
   assert.equal(testsPaused.reason, 'daily limit');
   assert.deepEqual((await addressHistory({}, sql, ' HI@s1.test ')).events.map(e => e.event), ['sent', 'waiting']);
@@ -161,7 +162,7 @@ test('reject keeps a reason (given, or what research said) and restore clears it
   await campaignAct({}, { action: 'reject', leads: [lead(4)] }, sql);
   assert.equal(reason(4).reject_reason, null);
   await assert.rejects(campaignAct({}, { action: 'reject', leads: [lead(4)], reason: 5 }, sql), /reason must be text/);
-  const { leads } = await campaignList({}, sql);
+  const { leads } = await campaignLeads({}, sql);
   assert.equal(leads.find(l => l.id === 1).reject_reason, 'too big ## heading');
   await campaignAct({}, { action: 'restore', leads: [lead(1)] }, sql);
   assert.deepEqual({ ...reason(1) }, { reject_reason: null, mail_status: 'New' });
@@ -184,4 +185,18 @@ test('mail_anyway puts a lead research advised against back in the flow, and not
   assert.deepEqual([out.moved.map(x => x.id), out.failed.map(x => x.id)], [[1, 2], [3, 4, 5]]);
   assert.deepEqual([1, 2, 3, 4, 5].map(status), ['Verifying', 'Accepted', 'Sent', 'New', 'Accepted']);
   assert.deepEqual([1, 2, 3, 5].map(id => verdict(id).v), [null, null, 'do_not_send', 'ok']);
+});
+
+test('the list carries a mail text only while the mail waits to go out; the others are read one at a time', async () => {
+  const { sql, add } = fixture();
+  add(2, { mail_status: 'Sent', mail_body: 'Hey "Ann",\n\nsent\u2028 one' });
+  add(1, { mail_status: 'Drafted', mail_body: 'Hey "Bo",\n\nwaiting \\ one', custom: '{"tier":"A","n":2}' });
+  add(3, { mail_status: 'Scheduled', mail_body: 'next', custom: '[1]' });
+  add(4, { custom: '{broken' });
+  const { leads } = await campaignLeads({}, sql);
+  assert.deepEqual(leads.map(l => [l.id, l.mail_body]), [[1, 'Hey "Bo",\n\nwaiting \\ one'], [2, null], [3, 'next'], [4, null]]);
+  assert.deepEqual(leads.map(l => l.custom), [{ tier: 'A', n: 2 }, {}, {}, {}]);
+  assert.deepEqual(await campaignMail({}, { strategy: 'strategy18', id: '2' }, sql), { mail_body: 'Hey "Ann",\n\nsent\u2028 one' });
+  assert.deepEqual(await campaignMail({}, { strategy: 'strategy18', id: 99 }, sql), { mail_body: null });
+  await assert.rejects(campaignMail({}, { strategy: null, id: 2 }, sql), /strategy/);
 });

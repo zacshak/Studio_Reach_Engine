@@ -19,7 +19,7 @@ test('a review covers every message seen so far and can be replaced later', asyn
   assert.equal(first.saved[1].reviewed_through, '2026-11-20T09:00:00Z');   // newest message of that game
   assert.match(first.saved[1].reviewed_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   await saveReviews({}, {appid: 1, decision: 'follow_up', follow_up_after: '2027-01-05', note: 'nudge'}, run);
-  const rows = db.prepare(REVIEWS_SQL).all().map(r => Object.values(r));
+  const rows = db.prepare(REVIEWS_SQL).all(1, 0).map(r => Object.values(r));
   assert.equal(rows.length, 1);                                             // upsert, not a second row
   assert.deepEqual(reviewMap(rows)[1], {reviewed_at: rows[0][1], reviewed_through: '2026-11-20T09:00:00Z',
     decision: 'follow_up', follow_up_after: '2027-01-05', note: 'nudge'});

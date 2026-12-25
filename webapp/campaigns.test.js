@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { campaignList, campaignAct, withCampaignSchema, campaignScheduled, CAMPAIGN_SCHEMA, CAMPAIGN_COLUMNS, EMAIL_SCHEMA, EMAIL_COLUMNS } from './campaign.js';
+import { campaignLeads } from './test-helpers.js';
+import { campaignAct, withCampaignSchema, campaignScheduled, CAMPAIGN_SCHEMA, CAMPAIGN_COLUMNS, EMAIL_SCHEMA, EMAIL_COLUMNS } from './campaign.js';
 import { saveCampaign, importLeads, listCampaigns, getCampaign, campaignTemplates, saveTemplates, cleanConfig, fieldKey,
   strategyLabel, CAMPAIGNS_SCHEMA, LEGACY_CONFIG, DEFAULT_CONFIG } from './campaigns.js';
 import { campaignQueue, campaignContext, saveResearch, PROCEDURE } from './campaign-work.js';
@@ -42,21 +43,21 @@ test('a database from before campaigns gets the new table and column on first us
   const { sql, add, rows, log } = fixture({ old: true });
   add('strategy18', 1, { state: 'CA', mail_status: 'Sent' });
   const before = JSON.stringify(rows('SELECT * FROM research_campaign'));
-  const out = await campaignList({}, sql);
+  const out = await campaignLeads({}, sql);
   assert.equal(out.leads.length, 1);
   assert.deepEqual(out.leads[0].custom, {});
   assert.deepEqual(rows('SELECT * FROM research_campaign').map(({ custom, ...row }) => row), JSON.parse(before));
   assert.equal(rows('SELECT count(*) n FROM campaigns')[0].n, 0, 'reading never writes a campaign row');
   // once in place, a read carries no schema statement (Turso has one writer at a time)
   log.length = 0;
-  await campaignList({}, sql);
+  await campaignLeads({}, sql);
   assert.ok(!log.some(statement => /^\s*(CREATE|ALTER)|pragma_/i.test(statement)), log.join('\n'));
 });
 
 test('two requests that reach an old database together both succeed', async () => {
   const { sql, add } = fixture({ old: true });
   add('strategy18', 1);
-  const [a, b] = await Promise.all([campaignList({}, sql), campaignList({}, sql)]);
+  const [a, b] = await Promise.all([campaignLeads({}, sql), campaignLeads({}, sql)]);
   assert.deepEqual([a.leads.length, b.leads.length], [1, 1]);
   // and when the column appears between the check and the ALTER
   const late = fixture({ old: true });
@@ -65,7 +66,7 @@ test('two requests that reach an old database together both succeed', async () =
     if (/^ALTER TABLE research_campaign ADD COLUMN custom/.test(stmts[0][0])) late.db.exec('ALTER TABLE research_campaign ADD COLUMN custom TEXT');
     return late.sql(env, stmts, atomic);
   };
-  assert.equal((await campaignList({}, racing)).leads.length, 1);
+  assert.equal((await campaignLeads({}, racing)).leads.length, 1);
 });
 
 test('withCampaignSchema passes other errors through and does not repeat the work', async () => {
@@ -78,7 +79,7 @@ test('withCampaignSchema passes other errors through and does not repeat the wor
 test('a strategy with leads and no campaign row is shown as the studio campaign it always was', async () => {
   const { sql, add } = fixture();
   add('strategy18', 1);
-  const { campaigns } = await campaignList({}, sql);
+  const { campaigns } = await campaignLeads({}, sql);
   assert.equal(campaigns.length, 1);
   const [c] = campaigns;
   assert.deepEqual([c.strategy, c.name, c.status, c.templates_key, c.saved], ['strategy18', 'Strategy 18', 'Active', 'campaign_mails.txt', false]);

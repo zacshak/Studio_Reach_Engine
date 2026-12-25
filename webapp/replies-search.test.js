@@ -32,7 +32,7 @@ function page() {
   vm.runInContext(source, ctx);
   const run = code => vm.runInContext(code, ctx);
   const shown = () => [...(elements.get('#replyRows')?.innerHTML || elements.get('#view').innerHTML).matchAll(/class="game">([^<]*)</g)].map(m => m[1]);
-  return { run, elements, shown, view: () => elements.get('#view').innerHTML, count: () => elements.get('#replyCount').textContent };
+  return { ctx, run, elements, shown, view: () => elements.get('#view').innerHTML, count: () => elements.get('#replyCount').textContent };
 }
 const open = async () => { const p = page(); await p.run('load()'); p.run("replyShow = 'all'; openTab('replies')"); await tick(); return p; };
 
@@ -87,4 +87,88 @@ test('the search survives opening a conversation and coming back, and special ch
   p.run('showReply(-7)'); p.run('closeReply()');
   assert.doesNotMatch(p.view(), /value=""><script>/);
   assert.match(p.view(), /value="&quot;&gt;&lt;script&gt;x"/);
+});
+
+// The list as the server sends it: the start of a long mail, and no pitch text.
+function cutPage(answers) {
+  const p = page(), asked = [];
+  const list = conversations.map(({ our_body, ...c }) => ({ ...c, messages: c.messages.map(m => ({ ...m })) }));
+  Object.assign(list[0].messages[0], { body: 'The dotted', cut: true });
+  p.asked = asked; p.timers = [];
+  p.run('0'); p.ctx.setTimeout = fn => { p.timers.push(fn); return p.timers.length; };
+  p.ctx.fetch = async url => {
+    asked.push(url);
+    const custom = answers(url, asked.filter(u => u === url).length);
+    if (custom) return custom;
+    const body = url === '/api/state' ? emptyState : url === '/api/replies' ? { conversations: list } : { running: false };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  p.fire = async () => { for (const fn of p.timers.splice(0)) fn(); await tick(); };
+  return p;
+}
+const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+const openCut = async (answers) => { const p = cutPage(answers); await p.run('load()'); p.run("replyShow = 'all'; openTab('replies')"); await tick(); return p; };
+
+test('opening a conversation reads the full mail once, and again only when it changed', async () => {
+  const p = await openCut(url => url.startsWith('/api/replies/thread') && reply({ our_body: 'my <pitch>',
+    messages: [{ reply_id: conversations[0].messages[0].reply_id, body: 'The dotted lines turn off in freestyle.' }] }));
+  p.run('showReply(11)'); await tick();
+  assert.match(p.view(), /The dotted lines turn off in freestyle\.<\/div><\/div>/);
+  assert.match(p.view(), /my &lt;pitch&gt;/);
+  p.run('showReply(-7)'); p.run('showReply(11)'); await tick();
+  assert.equal(p.asked.filter(u => u === '/api/replies/thread?appid=11').length, 1);
+  assert.equal(p.asked.filter(u => u.includes('appid=-7')).length, 0);      // short mails: nothing to read
+  p.run('togglePitch({ open: true }, -7)'); await tick();
+  assert.equal(p.asked.filter(u => u.includes('appid=-7')).length, 1);      // until the pitch is opened
+});
+
+test('a full mail that cannot be read says so and can be tried again', async () => {
+  let up = false;
+  const p = await openCut(url => url.startsWith('/api/replies/thread') && (up ? reply({ our_body: null,
+    messages: [{ reply_id: conversations[0].messages[0].reply_id, body: 'all of it' }] }) : reply({}, 503)));
+  p.run('showReply(11)'); await tick();
+  assert.match(p.view(), /The dotted…<\/div><p class="meta">Loading the full mail…/);
+  await p.fire(); await p.fire();
+  assert.match(p.view(), /Could not load the full mail\./);
+  assert.equal(p.asked.filter(u => u.includes('thread')).length, 3);
+  up = true; p.run('retryThread(11)'); await tick();
+  assert.match(p.view(), />all of it</);
+});
+
+test('the search also finds words past the start of a mail', async () => {
+  const p = await openCut(url => url.startsWith('/api/replies/search') && reply({ words: { freestyle: [11] } }));
+  p.run("setReplyQuery('Freestyle')");
+  assert.match(p.count(), /^0 of 3 .*searching the full mails…$/);
+  await p.fire();
+  assert.ok(p.asked.includes('/api/replies/search?w=freestyle'));
+  assert.deepEqual(p.shown(), ['Scooter Z']);
+  assert.match(p.count(), /^1 of 3 conversations match · 1 unread · 1 to review$/);
+});
+
+test('a 503 is tried again by itself; the page never stays on the error, and a loaded list stays', async () => {
+  let down = 2;
+  const p = await openCut(url => url === '/api/replies' && down-- > 0 && reply({}, 503));
+  assert.match(p.view(), /Loading replies…/);
+  await p.fire(); await p.fire();
+  assert.equal(p.shown().length, 3);
+  down = 99;
+  p.run('loadReplies()'); await tick(); await p.fire(); await p.fire();
+  assert.match(p.view(), /Could not refresh the replies \(503\)\. This is the last list that loaded\./);
+  assert.equal([...p.view().matchAll(/class="game">/g)].length, 3);
+  const first = await openCut(url => url === '/api/replies' && reply({}, 503));
+  await first.fire(); await first.fire();
+  assert.match(first.view(), /Could not load replies: 503<br><button[^>]*>Try again/);
+});
+
+test('a list in parts is put together, and one failed part keeps the last whole list', async () => {
+  let down = false;
+  const [a, b, c] = conversations;
+  const p = await openCut(url => url === '/api/replies' ? reply({ parts: 3, conversations: [a] })
+    : url === '/api/replies?part=1' ? reply({ parts: 3, conversations: [b] })
+    : url === '/api/replies?part=2' && (down ? reply({}, 503) : reply({ parts: 3, conversations: [c] })));
+  assert.deepEqual(p.shown().sort(), ['Flower Money Games', 'Garden of Gamelan', 'Scooter Z']);
+  down = true;
+  p.run('loadReplies()'); await tick(); await p.fire(); await p.fire();
+  assert.equal([...p.view().matchAll(/class="game">/g)].length, 3);
+  assert.match(p.view(), /Could not refresh the replies/);
 });

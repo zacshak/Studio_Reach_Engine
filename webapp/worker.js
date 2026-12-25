@@ -37,9 +37,9 @@ import { DIRECT_SCHEMA, conversationKey } from './direct.js';
 import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
-import { readWithSchema } from './schema.js';
+import { readWithSchema, listPart } from './schema.js';
 import { ADDRESS_TEST_SCHEMAS, addressHistory, testsFrom, testStatements } from './address-tests.js';
-import { campaignList, campaignAct, withCampaignSchema } from './campaign.js';
+import { campaignList, campaignMail, campaignAct, withCampaignSchema } from './campaign.js';
 import { saveCampaign, importLeads, campaignTemplates, saveTemplates } from './campaigns.js';
 import { campaignQueue, campaignContext, saveResearch } from './campaign-work.js';
 import { queues, keepMany, acceptOne, acceptMany, startVerification, dispatchWorkflow, replyCheckStatus, startReplyCheck, verifyStatus, parseIssue, approveMany, returnToAccepted, saveEmail, triageDetails, workflowRuns, restoreGames, restoreStatus, Refused } from './agent-actions.js';
@@ -166,15 +166,22 @@ export const VIEW_SQL = {
 // Mail_Sender/replies.py in the nightly reply check and the Refresh button's run). direction:
 // 'in' = the studio's message, 'out' = ours later in the thread; our_* is the outreach mail.
 // A negative appid is a direct outreach mail (webapp/direct.js): its name comes from direct_outreach.
-export const REPLIES_SQL = `SELECT r.reply_id, r.appid, coalesce(s.game_name, d.studio), r.mailbox, r.from_name, r.from_addr,
-  r.subject, r.received_at, r.status, r.body, r.our_subject, r.our_body, r.our_sent_at, r.updated_at,
-  coalesce(r.direction,'in'), d.campaign, d.contact, d.email
-  FROM mail_replies r LEFT JOIN scrape_tracker s ON s.appid=r.appid
-  LEFT JOIN direct_outreach d ON r.appid < 0 AND d.id = -r.appid
-  ORDER BY r.received_at DESC, r.reply_id`;
+const replyColumns = (body, ourBody, cut) => `r.reply_id, r.appid, coalesce(s.game_name, d.studio), r.mailbox, r.from_name, r.from_addr,
+  r.subject, r.received_at, r.status, ${body}, r.our_subject, ${ourBody}, r.our_sent_at, r.updated_at,
+  coalesce(r.direction,'in'), d.campaign, d.contact, d.email, ${cut}`;
+const REPLIES_FROM = `FROM mail_replies r LEFT JOIN scrape_tracker s ON s.appid=r.appid
+  LEFT JOIN direct_outreach d ON r.appid < 0 AND d.id = -r.appid`;
+// The list carries the start of each mail, not all of it, and only says whether the pitch text is
+// there; opening a conversation reads the rest (REPLY_THREAD_SQL). SQLite builds the rows as one
+// JSON text: unpacking every value of every row here ran the Worker into its CPU limit (a 503).
+export const PREVIEW_CHARS = 300;
+export const REPLIES_SQL = `SELECT json_group_array(json_array(${replyColumns(`substr(r.body,1,${PREVIEW_CHARS})`,
+  "CASE WHEN coalesce(r.our_body,'')<>'' THEN 1 END", `length(r.body)>${PREVIEW_CHARS}`)})) ${REPLIES_FROM} WHERE abs(r.appid) % ? = ?`;
+export const REPLY_PARTS = 4;
+export const REPLY_THREAD_SQL = `SELECT ${replyColumns('r.body', 'r.our_body', '0 AS cut')} ${REPLIES_FROM} WHERE r.appid=?`;
 const REPLY_FIELDS = ['reply_id', 'appid', 'game_name', 'mailbox', 'from_name', 'from_addr', 'subject',
   'received_at', 'status', 'body', 'our_subject', 'our_body', 'our_sent_at', 'updated_at', 'direction',
-  'campaign', 'contact', 'outreach_email'];
+  'campaign', 'contact', 'outreach_email', 'cut'];
 
 export const MARK_READ_SQL = "UPDATE mail_replies SET status='read', mark_read_pending=1, " +
   "updated_at=CURRENT_TIMESTAMP WHERE reply_id=? AND status='unread' RETURNING reply_id";
@@ -212,19 +219,38 @@ export function conversations(rows, reviews = {}, today) {
       status: conversationStatus(msgs),
       unread: msgs.filter(m => m.direction !== 'out' && m.status === 'unread').length,
       last_at: last.received_at, last_direction: last.direction,
-      messages: msgs.map(({ reply_id, direction, from_name, from_addr, subject, received_at, status, body }) =>
-        ({ reply_id, direction, from_name, from_addr, subject, received_at, status, body })),
+      messages: msgs.map(({ reply_id, direction, from_name, from_addr, subject, received_at, status, body, cut }) =>
+        ({ reply_id, direction, from_name, from_addr, subject, received_at, status, body, ...(Number(cut) ? { cut: true } : {}) })),
     };
   }).map(c => ({ ...c, review: reviews[c.appid] || null, review_state: reviewState(c, reviews[c.appid], today) }));
   return list.sort((a, b) => (Date.parse(b.last_at || '') || 0) - (Date.parse(a.last_at || '') || 0));
 }
 
-export async function repliesList(env, run = sql) {
+export async function repliesList(env, run = sql, asked = 0) {
+  const part = listPart(asked, REPLY_PARTS);
   // the read alone: a CREATE TABLE here would make every tab load wait for the write lock
-  const [rows, reviews] = await readWithSchema(env, run, [REVIEW_SCHEMA, DIRECT_SCHEMA], [[REPLIES_SQL], [REVIEWS_SQL]]);
-  const replies = rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
-    [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
-  return { conversations: conversations(replies, reviewMap(reviews)) };
+  const [rows, reviews] = await readWithSchema(env, run, [REVIEW_SCHEMA, DIRECT_SCHEMA], [[REPLIES_SQL, REPLY_PARTS, part], [REVIEWS_SQL, REPLY_PARTS, part]]);
+  const list = conversations(replyRows(JSON.parse(rows[0]?.[0] || '[]')), reviewMap(reviews));
+  return { parts: REPLY_PARTS, conversations: list.map(({ our_body, ...conversation }) => conversation) };
+}
+const replyRows = rows => rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
+  [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
+
+// One conversation with every mail in full, and our pitch.
+export async function replyThread(env, value, run = sql) {
+  const [rows] = await run(env, [[REPLY_THREAD_SQL, conversationKey(value)]]);
+  const [thread] = conversations(replyRows(rows));
+  return { our_body: thread?.our_body ?? null,
+    messages: (thread?.messages || []).map(({ reply_id, body }) => ({ reply_id, body })) };
+}
+
+// Which conversations hold each word anywhere in a mail: the page has only the start of each.
+// Case is ignored for a-z only, as SQLite's lower() does.
+export async function searchReplies(env, words, run = sql) {
+  const asked = [...new Set(words.map(w => String(w).replace(/[A-Z]/g, c => c.toLowerCase())))].filter(Boolean).slice(0, 8);
+  if (!asked.length || asked.some(w => w.length > 200)) return { words: {} };
+  const found = await run(env, asked.map(word => ['SELECT DISTINCT appid FROM mail_replies WHERE instr(lower(body), ?) > 0', word]));
+  return { words: Object.fromEntries(asked.map((word, i) => [word, found[i].map(row => Number(row[0]))])) };
 }
 
 // appid -> {X, LinkedIn, Instagram, TikTok, Discord, Website} with only the saved http(s) links kept
@@ -516,9 +542,16 @@ export default {
         if (req.method === 'POST' && path === '/api/workflows/runs')
           response = json(await workflowRuns(env, await req.json()));
         if (path === "/api/state") response = json(await state(env));
-        if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env));
+        if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env, sql, new URL(req.url).searchParams.get("part")));
+        if (path === "/api/replies/thread" && req.method === "GET") response = json(await replyThread(env, new URL(req.url).searchParams.get("appid")));
+        if (path === "/api/replies/search" && req.method === "GET") response = json(await searchReplies(env, new URL(req.url).searchParams.getAll("w")));
         if (path === "/api/address-test" && req.method === "GET") response = json(await addressHistory(env, sql, new URL(req.url).searchParams.get("email")));
-        if (path === "/api/campaign" && req.method === "GET") response = json(await campaignList(env, sql));
+        if (path === "/api/campaign" && req.method === "GET")
+          response = new Response(await campaignList(env, sql, new URL(req.url).searchParams.get("part")), { headers: { "Content-Type": "application/json" } });
+        if (path === "/api/campaign/mail" && req.method === "GET") {
+          const lead = new URL(req.url).searchParams;
+          response = json(await campaignMail(env, { strategy: lead.get("strategy"), id: lead.get("id") }, sql));
+        }
         if (req.method === "POST" && path === "/api/campaign/queue") response = json(await campaignQueue(env, await req.json(), sql));
         if (req.method === "POST" && path === "/api/campaign/context") response = json(await campaignContext(env, await req.json(), sql));
         if (req.method === "POST" && path === "/api/campaign/research/save") response = json(await saveResearch(env, await req.json(), sql));
