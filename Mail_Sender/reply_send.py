@@ -90,7 +90,12 @@ def send_one(mailer, account, row, log=None):
         log(f"UNCERTAIN reply {reply_id} (conversation {appid}) from {mailbox}: {type(exc).__name__}: "
             f"{str(exc)[:200]}. Left 'sending'; check the mailbox's Sent folder before queueing it again.")
         return "uncertain"
-    pipeline.finish_reply(reply_id, "sent")
+    try:
+        pipeline.finish_reply(reply_id, "sent")
+    except Exception as exc:
+        log(f"UNCERTAIN reply {reply_id} (conversation {appid}) from {mailbox}: the mail server accepted it, but "
+            f"saving that failed: {type(exc).__name__}: {str(exc)[:200]}. Left 'sending'; do not queue it again.")
+        return "uncertain"
     log(f"sent reply {reply_id} (conversation {appid}) from {mailbox}")
     return "sent"
 

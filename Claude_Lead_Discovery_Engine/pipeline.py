@@ -1413,15 +1413,34 @@ def queued_replies():
                             "WHERE status='queued' ORDER BY id").fetchall()
 
 
+def _retry_write(work):
+    """Run work() again on a fresh connection when the database connection drops. Only for
+    writes that are safe to repeat: the first try may have been saved with its answer lost."""
+    for attempt in range(4):
+        try:
+            return work()
+        except Exception as exc:
+            if attempt == 3 or not retryable_db_error(exc):
+                raise
+            delay = 2 ** attempt
+            print(f"Turso write failed; reconnecting in {delay}s ({exc})", file=sys.stderr)
+            reconnect()
+            time.sleep(delay)
+
+
 def claim_reply(reply_id, message_id):
     """queued -> sending, recording the Message-ID the reply goes out with. False when the row
-    is not queued any more (another run took it): the caller must not send."""
-    _ensure()
-    with closing(_rw()) as conn:
-        row = conn.execute("UPDATE reply_outbox SET status='sending', message_id=? "
-                           "WHERE id=? AND status='queued' RETURNING id", (message_id, int(reply_id))).fetchone()
-        conn.commit()
-    return row is not None
+    is not queued any more (another run took it): the caller must not send. message_id must be
+    new for every call: it is how a repeated try recognises its own claim."""
+    def work():
+        _ensure()
+        with closing(_rw()) as conn:
+            row = conn.execute("UPDATE reply_outbox SET status='sending', message_id=? WHERE id=? AND "
+                               "(status='queued' OR (status='sending' AND message_id=?)) RETURNING id",
+                               (message_id, int(reply_id), message_id)).fetchone()
+            conn.commit()
+        return row is not None
+    return _retry_write(work)
 
 
 def finish_reply(reply_id, status, error=None):
@@ -1429,12 +1448,14 @@ def finish_reply(reply_id, status, error=None):
     again on its own: whether the mail went out has to be checked by hand."""
     if status not in ("sent", "failed"):
         raise ValueError("status must be 'sent' or 'failed'")
-    _ensure()
-    with closing(_rw()) as conn:
-        conn.execute("UPDATE reply_outbox SET status=?, error=?, sent_at=CASE WHEN ?='sent' THEN "
-                     "strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE sent_at END WHERE id=? AND status='sending'",
-                     (status, (str(error)[:300] if error else None), status, int(reply_id)))
-        conn.commit()
+    def work():
+        _ensure()
+        with closing(_rw()) as conn:
+            conn.execute("UPDATE reply_outbox SET status=?, error=?, sent_at=CASE WHEN ?='sent' THEN "
+                         "strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE sent_at END WHERE id=? AND status='sending'",
+                         (status, (str(error)[:300] if error else None), status, int(reply_id)))
+            conn.commit()
+    _retry_write(work)
 
 
 def replies_to_mark_read():

@@ -95,6 +95,63 @@ class ReplySendTest(unittest.TestCase):
         self.assertEqual(self.smtp.send_message.call_count, 1)
         self.assertIn("UNCERTAIN", " ".join(self.lines))
 
+    def drop(self, sql_start, times, after=False):
+        """Lose the database connection on the first `times` writes starting with sql_start:
+        before the write is saved, or (after=True) once it is saved but not yet answered."""
+        real, left = mailer.pipeline._rw, [times]
+        error = ValueError("Hrana: `http error: `connection closed before message completed``")
+
+        class Conn:
+            def __init__(self):
+                self.raw, self.hit = real(), False
+
+            def execute(self, sql, *a):
+                self.hit = sql.startswith(sql_start) and left[0] > 0
+                if self.hit:
+                    left[0] -= 1
+                    if not after:
+                        raise error
+                return self.raw.execute(sql, *a)
+
+            def commit(self):
+                self.raw.commit()
+                if self.hit:
+                    raise error
+
+            def close(self):
+                self.raw.close()
+
+        for item in (patch.object(mailer.pipeline, "_rw", Conn), patch.object(mailer.pipeline.time, "sleep")):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_a_dropped_database_connection_does_not_stop_the_run_or_repeat_a_mail(self):
+        claim, finish = "UPDATE reply_outbox SET status='sending'", "UPDATE reply_outbox SET status=?"
+        for n, (sql, after) in enumerate(((claim, False), (claim, True), (finish, False), (finish, True))):
+            with self.subTest(sql=sql, after=after):
+                self.smtp.send_message.reset_mock()
+                self.queue(ref=f"<a{n}@game.test>")
+                self.queue(ref=f"<b{n}@game.test>")
+                self.drop(sql, 2, after)
+                self.assertEqual(self.run_job(), 0)
+                self.assertEqual({r[1] for r in self.rows()}, {"sent"})
+                self.assertEqual(self.smtp.send_message.call_count, 2)
+
+    def test_a_sent_mail_that_cannot_be_saved_is_left_sending_and_the_run_goes_on(self):
+        self.queue(ref="<a@game.test>")
+        self.queue(ref="<b@game.test>")
+        self.drop("UPDATE reply_outbox SET status=?", 4)
+        self.assertEqual(self.run_job(), 1)
+        self.assertEqual([r[1] for r in self.rows()], ["sending", "sent"])
+        self.run_job()
+        self.assertEqual(self.smtp.send_message.call_count, 2)
+        self.assertIn("do not queue it again", " ".join(self.lines))
+
+    def test_a_claim_held_by_another_run_is_not_taken_over(self):
+        self.queue()
+        self.assertTrue(mailer.pipeline.claim_reply(1, "<one@studio.test>"))
+        self.assertFalse(mailer.pipeline.claim_reply(1, "<two@studio.test>"))
+
     def test_a_reply_for_a_mailbox_we_cannot_use_stays_queued(self):
         self.queue(box="gone@studio.test")
         self.assertEqual(self.run_job(), 1)
