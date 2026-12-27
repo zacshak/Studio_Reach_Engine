@@ -81,6 +81,13 @@ CAMPAIGNS_SCHEMA = """CREATE TABLE IF NOT EXISTS campaigns (
   templates_key TEXT, brief TEXT, config TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT)"""
 EMAIL_COLUMNS = (("verify_result", "TEXT"), ("verify_reason", "TEXT"), ("verified_at", "TEXT"))
 
+LEAD_INDEXES = (
+    ("research_campaign_status", "research_campaign(mail_status, strategy, id)"),
+    ("research_campaign_to", "research_campaign(lower(trim(to_email)))"),
+    ("research_campaign_cc", "research_campaign(lower(trim(cc_email)))"),
+    ("research_campaign_email_address", "research_campaign_email(lower(trim(email)))"),
+)
+
 _ready = None   # the store whose schema was checked
 
 
@@ -99,6 +106,12 @@ def ensure_schema():
             for name, kind in columns:
                 if name not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        # Every row a query scans is billed, and the send loop repeats these lookups for each mail.
+        # A query uses the address indexes only if it is written with the same lower(trim(...)).
+        have = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        for name, on in LEAD_INDEXES:
+            if name not in have:
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
         conn.commit()
     _ready = store
 
@@ -703,8 +716,9 @@ def apply_bounce(address, reason, *, apply=True):
         return []
     with closing(pipeline._rw()) as conn:
         rows = conn.execute(
-            "SELECT strategy, id, lower(to_email)=?, email_issue FROM research_campaign "
-            "WHERE mail_status IN ('Sent','Bounced') AND (lower(to_email)=? OR lower(cc_email)=?)",
+            "SELECT strategy, id, lower(trim(to_email))=?, email_issue FROM research_campaign "
+            # the + keeps the status index out of it: one address is a few rows, one status is most of them
+            "WHERE +mail_status IN ('Sent','Bounced') AND (lower(trim(to_email))=? OR lower(trim(cc_email))=?)",
             (key, key, key)).fetchall()
         touched = []
         for strategy, lead_id, is_to, issue in rows:

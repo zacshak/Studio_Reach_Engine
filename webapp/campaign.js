@@ -7,6 +7,7 @@
 import { CAMPAIGNS_SCHEMA, listCampaigns } from './campaigns.js';
 import { ADDRESS_TEST_SCHEMAS, addressTests, onHold } from './address-tests.js';
 import { readWithSchema, listPart } from './schema.js';
+import { marksFor } from './changes.js';
 
 export const CAMPAIGN_SCHEMA = `CREATE TABLE IF NOT EXISTS research_campaign (
   strategy TEXT NOT NULL, id INTEGER NOT NULL, studio TEXT NOT NULL, best_email TEXT, email_type TEXT,
@@ -70,8 +71,15 @@ const column = f => f === 'custom' ? "json(CASE WHEN json_valid(c.custom) THEN C
   : NUMBERS.has(f) ? `CAST(c.${f} AS INTEGER)` : 'c.' + f;
 export const CAMPAIGN_SQL = `SELECT json_group_array(json_array(${CAMPAIGN_FIELDS.map(column).join(', ')},
   EXISTS (SELECT 1 FROM mail_replies r WHERE c.direct_id IS NOT NULL AND r.appid = -c.direct_id AND r.direction <> 'out')))
-  FROM research_campaign c WHERE c.id % ? = ?`;
-export const CAMPAIGN_PARTS = 6;
+  FROM research_campaign c WHERE c.rowid > ? AND c.rowid <= ?`;
+// Each part is one block of rows, found by row number, so all parts together read the table once.
+// (They were chosen by id % 6 before: every part then read the whole table.)
+export const CAMPAIGN_BLOCK = 500;
+const LAST_ROW_SQL = 'SELECT max(rowid) FROM research_campaign';
+// The strategies in the table, by jumping from one to the next in the primary key (DISTINCT reads every row).
+const STRATEGIES_SQL = `WITH RECURSIVE s(name) AS (SELECT min(strategy) FROM research_campaign
+  UNION ALL SELECT (SELECT min(strategy) FROM research_campaign WHERE strategy > s.name) FROM s WHERE s.name IS NOT NULL)
+  SELECT name FROM s WHERE name IS NOT NULL`;
 
 export function parseCustom(text) {
   try {
@@ -81,14 +89,17 @@ export function parseCustom(text) {
 }
 
 // The answer of /api/campaign, as JSON text: {parts, fields, rows}, and in the first part also
-// {campaigns, tests, testsPaused}.
+// {campaigns, tests, testsPaused, marks}. Only the first part knows how many parts there are.
 export async function campaignList(env, run, asked = 0) {
-  const part = listPart(asked, CAMPAIGN_PARTS);
-  const [rows, strategies] = await withCampaignSchema(env, run, () =>
-    run(env, [[CAMPAIGN_SQL, CAMPAIGN_PARTS, part], ['SELECT DISTINCT strategy FROM research_campaign']]));
+  const part = listPart(asked, 1000);
+  const block = [CAMPAIGN_SQL, part * CAMPAIGN_BLOCK, (part + 1) * CAMPAIGN_BLOCK];
+  const marks = part ? undefined : await marksFor(env, run);      // before the rows: see changes.js
+  const [rows, last, strategies] = await withCampaignSchema(env, run, () =>
+    run(env, part ? [block] : [block, [LAST_ROW_SQL], [STRATEGIES_SQL]]));
   const [campaigns, checks] = part ? [] : await Promise.all([
     listCampaigns(env, run, strategies.map(row => row[0])), addressTests(env, run)]);
-  const head = JSON.stringify({ parts: CAMPAIGN_PARTS, campaigns, ...checks, fields: [...CAMPAIGN_FIELDS, 'replied'] });
+  const parts = part ? undefined : Math.max(1, Math.ceil(Number(last[0]?.[0] || 0) / CAMPAIGN_BLOCK));
+  const head = JSON.stringify({ parts, campaigns, ...checks, marks, fields: [...CAMPAIGN_FIELDS, 'replied'] });
   return `${head.slice(0, -1)},"rows":${rows[0]?.[0] || '[]'}}`;
 }
 

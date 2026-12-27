@@ -99,14 +99,22 @@ test('transaction begin and commit errors are never reported as success', async 
 
 test('dashboard state returns Home counts and the Pending, Passed, Flagged and Mail views', async () => {
   const originalFetch = globalThis.fetch;
-  // pending, passed, flagged, noMail, drafted, counts, reviews, issues, verifying
-  const sets = [[[4]], [[1], [3]], [[2]], [[3], [4]], [[6, 'a@b.co']],
-    [['Pending', '', 0, 1], ['Triaged', 'pass', 1, 1], ['Triaged', 'pass', 0, 1], ['Triaged', 'flag', 1, 1],
-     ['Verifying', 'pass', 1, 1], ['Accepted', '', 1, 2], ['Drafted', '', 1, 1], ['Sent', '', 1, 7], ['Invalid', '', 0, 1]],
+  // games on their way, counts of the rest, reviews, senders, bounced, replies unread, socials of replies
+  const issue = JSON.stringify({ email: 'x@y.co', reason: 'bounced 5.1.1', source: 'bounce' });
+  const sets = [[
+    // appid, state, decision, has email, name, release, developer's games, added, emails, issue, socials
+    [1, 'Triaged', 'pass', 1, 'One', 'Coming soon', 3, null, null, null, null],
+    [2, 'Triaged', 'flag', 1, null, 'Mar 26, 2027', 27, null, null, null, '{}'],
+    [3, 'Triaged', 'pass', 0, 'Three', '', null, null, null, issue, null],
+    [4, 'Pending', null, 0, null, null, null, '2026-12-01T10:00:00+05:30', null, null, null],
+    [6, 'Drafted', null, 1, null, null, null, '2026-11-19 10:00:00', 'a@b.co', null, null],
+    [8, 'Verifying', 'pass', 1, 'Eight', 'May 2027', 5, '2026-11-18 10:00:00', null, null, '{"X":"https://x.com/eight"}'],
+    [9, 'Accepted', null, 1, null, null, null, '2026-11-20T09:47:54+05:30', 'studio@x.co', null, '{"X":"https://x.com/nine"}'],
+    [10, 'Accepted', null, 1, null, null, null, null, null, null, null],
+    [11, 'Scheduled', null, 1, null, null, null, '2026-11-21 10:00:00', 'z@x.co', null, null]],
+    [['Sent', '', 1, 7], ['Invalid', '', 1, 1]],
     [[1, 'pass', 'Fits', 'Custom', '2026-11-09T00:00:00.000Z'], [2, 'flag', 'Does not fit', 'Custom', null]],
-    [[3, JSON.stringify({ email: 'x@y.co', reason: 'bounced 5.1.1', source: 'bounce' }), 'Three']], [[8]],
-    [], [[1, 'Coming soon'], [2, 'Mar 26, 2027']], [[1, 3], [2, 27]], [[3]], [[9, 'studio@x.co', '2026-11-20T09:47:54+05:30'], [10, null, null]], [[4]], [[11, 'z@x.co', '2026-11-21 10:00:00']],
-    [], [[4, '2026-12-01T10:00:00+05:30'], [9, '2026-11-20T09:47:54+05:30']]];
+    [['a@x.co', 'google', 40, 'ok', null, 12]], [[3]], [[4]], [[70, '{"X":"https://x.com/seventy"}']], [], []];
   const cell = value => value === null ? { type: 'null' } : typeof value === 'number'
     ? { type: 'integer', value: String(value) } : { type: 'text', value };
   let statements;
@@ -125,41 +133,32 @@ test('dashboard state returns Home counts and the Pending, Passed, Flagged and M
     assert.equal(response.status, 200);
     const state = await response.json();
     assert.deepEqual(reads, ['index.json']);
-    assert.deepEqual(statements.slice(0, 4), [VIEW_SQL.pending, VIEW_SQL.passed, VIEW_SQL.flagged, VIEW_SQL.noMail]);
+    // one read of the games on their way (it was twelve over the same rows, and every row is billed)
+    assert.deepEqual(statements.slice(0, 2), [VIEW_SQL.games, VIEW_SQL.counts]);
+    assert.deepEqual(statements.slice(3, 7), [VIEW_SQL.senders, VIEW_SQL.bounced, VIEW_SQL.repliesUnread, VIEW_SQL.socials]);
     assert.deepEqual([state.pending, state.passed, state.flagged, state.noMail], [[4], [1, 3], [2], [3, 4]]);
     assert.deepEqual(state.mail, [{ appid: 6, emails: 'a@b.co' }]);
     assert.deepEqual(state.counts, { pending: 1, triaged: 3, passed: 2, flagged: 1, no_mail: 2, verifying: 1, accepted: 2, drafted: 1,
-      scheduled: 0, sending: 0, sent: 7, replied: 0, invalid: 1, bounced: 3 });
+      scheduled: 1, sending: 0, sent: 7, replied: 0, invalid: 1, bounced: 3 });
     assert.deepEqual(state.verifying, [8]);
-    assert.equal(statements[10], VIEW_SQL.releases);
+    assert.deepEqual(state.names, { 1: 'One', 3: 'Three', 8: 'Eight' });
     assert.deepEqual(state.releases, { 1: 'Coming soon', 2: 'Mar 26, 2027' });
-    assert.equal(statements[11], VIEW_SQL.devGames);
-    assert.equal(statements[12], VIEW_SQL.bounced);
-    assert.equal(statements[13], VIEW_SQL.accepted);
-    assert.equal(statements[14], VIEW_SQL.repliesUnread);
     assert.equal(state.repliesUnread, 4);
-    assert.equal(statements[15], VIEW_SQL.scheduledGames);
     assert.deepEqual(state.scheduledGames, [{ appid: 11, emails: 'z@x.co', added_at: '2026-11-21 10:00:00' }]);
     assert.deepEqual(state.accepted, [{ appid: 9, emails: 'studio@x.co', added_at: '2026-11-20T09:47:54+05:30' }, { appid: 10, emails: '', added_at: null }]);
     assert.deepEqual(state.devGames, { 1: 3, 2: 27 });
     assert.deepEqual(state.issues, { 3: { email: 'x@y.co', reason: 'bounced 5.1.1', source: 'bounce', game: 'Three' } });
     assert.equal(state.pendingDrafts, true);
-    assert.equal(state.scheduled, false);
+    assert.equal(state.scheduled, true);
     assert.deepEqual(state.triageReviews[1], { decision: 'pass', reason: 'Fits', criteria: 'Custom', reviewed_at: '2026-11-09T00:00:00.000Z' });
-    assert.equal(statements[16], VIEW_SQL.socials);
-    assert.deepEqual(state.socials, {}); // only researched links; the old per-request socials state stays gone
-    assert.equal(statements[17], VIEW_SQL.added);
-    assert.match(VIEW_SQL.added, /Mail_status IN \('Pending','Triaged','Accepted','Scheduled'\)/);
-    assert.deepEqual(state.added, { 4: '2026-12-01T10:00:00+05:30', 9: '2026-11-20T09:47:54+05:30' });
+    assert.deepEqual(state.senders, [{ email: 'a@x.co', provider: 'google', daily_cap: 40, sent_24h: 12, status: 'ok', checked_at: null }]);
+    assert.deepEqual(state.socials, { 9: { X: 'https://x.com/nine' }, 70: { X: 'https://x.com/seventy' } });
+    assert.deepEqual(state.added, { 4: '2026-12-01T10:00:00+05:30', 9: '2026-11-20T09:47:54+05:30', 11: '2026-11-21 10:00:00' });
     for (const gone of ['triage', 'approval', 'nomail', 'untriaged', 'requireSocials']) assert.equal(gone in state, false, gone);
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test('view queries split Pending, Passed and Flagged, and badge not-yet-accepted games without email', () => {
-  assert.equal(VIEW_SQL.pending, "SELECT appid FROM scrape_tracker WHERE Mail_status='Pending' ORDER BY appid");
-  assert.equal(VIEW_SQL.passed, "SELECT appid FROM scrape_tracker WHERE Mail_status='Triaged' AND triage_decision='pass' ORDER BY appid");
-  assert.equal(VIEW_SQL.flagged, "SELECT appid FROM scrape_tracker WHERE Mail_status='Triaged' AND triage_decision='flag' ORDER BY appid");
-  assert.equal(VIEW_SQL.noMail, "SELECT appid FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged') AND NOT (scrape_status IN ('seeded','scraped')) ORDER BY appid");
+test('Home counts name every state, also the ones without games', () => {
   assert.deepEqual(homeCounts([['Sending', '', 1, 2], ['Replied', '', 1, 3], ['Scheduled', '', 1, 4]]),
     { pending: 0, triaged: 0, passed: 0, flagged: 0, no_mail: 0, verifying: 0, accepted: 0, drafted: 0, scheduled: 4, sending: 2, sent: 0, replied: 3, invalid: 0 });
 });
@@ -398,11 +397,12 @@ test('replies list creates its tables only when one is missing, then reads again
     if (!created) throw new Error('SQLite error: no such table: reply_reviews');
     return [[], []];
   };
-  assert.deepEqual(await repliesList({}, run), { parts: REPLY_PARTS, conversations: [] });
+  const marked = async (env, stmts) => /change_marks/.test(stmts[0][0]) ? [[['games', 4], ['replies', 7]]] : run(env, stmts);
+  assert.deepEqual(await repliesList({}, marked), { parts: REPLY_PARTS, marks: { games: 4, replies: 7, index: null }, conversations: [] });
   assert.deepEqual(calls, [[REPLIES_SQL, REVIEWS_SQL], [REVIEW_SCHEMA, DIRECT_SCHEMA], [REPLIES_SQL, REVIEWS_SQL]]);
   // any other failure is passed on untouched, with no table creation
   const failing = [];
-  await assert.rejects(repliesList({}, async (_e, stmts) => { failing.push(stmts.length); throw new Error('The operation was aborted due to timeout'); }), /aborted due to timeout/);
+  await assert.rejects(repliesList({}, async (_e, stmts) => { if (!/change_marks/.test(stmts[0][0])) failing.push(stmts.length); throw new Error('The operation was aborted due to timeout'); }), /aborted due to timeout/);
   assert.deepEqual(failing, [2]);
 });
 

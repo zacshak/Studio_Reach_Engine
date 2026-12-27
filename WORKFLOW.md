@@ -154,7 +154,8 @@ and **To review first** (see *Reply reviews* below).
 rows and review images, and saves the pass; `get_restore_status` shows the outcome. It never
 runs a discovery pass. Released games and pages without screenshots cannot be restored.
 
-The dashboard refreshes itself every 30 seconds while its tab is visible, and again when you
+The dashboard checks for changes every minute while its tab is visible (it reads a list again only
+if it changed, or after 10 minutes; see `CLAUDE.md` for the database limits), and again when you
 return to the tab. It keeps the open item and skips a refresh while an action is saving,
 a delete is armed or a dialog is open. The ↻ button refreshes immediately.
 
