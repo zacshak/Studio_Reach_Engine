@@ -166,12 +166,14 @@ class WatchCase(unittest.TestCase):
                  (n, addr, state))
         self.sql("INSERT INTO mail_send_attempt (appid,token,message_id,started_at,sender) VALUES (?,?,?,?,?)",
                  (n, f"tok{n}", f"<out{n}@studio.test>", started, box))
+        self.sql("INSERT INTO mail_send_log (appid, sender) VALUES (?,?)", (n, box))
 
     def direct(self, n, addr, box=BOX, sent_at="2026-12-01T10:00:00Z"):
         """A campaign / direct outreach mail; its conversation key is -id."""
         self.sql("INSERT INTO direct_outreach (id,campaign,studio,email,mailbox,subject,message_id,sent_at) "
                  "VALUES (?,?,?,?,?,?,?,?)", (n, "strategy19", f"Studio {n}", addr, box, "hi",
                                               f"<out{n}@studio.test>", sent_at))
+        self.sql("INSERT INTO mail_send_log (appid, sender) VALUES (?,?)", (-n, box))
 
     def state(self, appid):
         return self.sql("SELECT Mail_status FROM scrape_tracker WHERE appid=?", (appid,))[0][0]
@@ -225,6 +227,40 @@ class ImapTest(WatchCase):
         self.assertEqual(self.check(), [])
         self.assertEqual((self.box.fetches, self.box.uid_fetches, self.box.searches), ([], [], []))
         self.assertEqual(self.state(1), "Sent")
+
+    def loads(self):
+        """How often a check reads the list of mails we follow (every row it scans is billed)."""
+        return patch.object(reply_watch, "load_threads", wraps=reply_watch.load_threads)
+
+    def test_the_followed_mails_are_loaded_only_when_a_mailbox_holds_something_new(self):
+        self.check()
+        with self.loads() as load:
+            self.check()
+            self.assertEqual(load.call_count, 0)
+            # a new pitch of ours answers nothing: still nothing to look up
+            self.lead(2, "dev@game2.test")
+            self.box.deliver(SENT, ours(2, "dev@game2.test"), True)
+            before = self.cursor()["folders"][SENT]["next"]
+            self.check()
+            self.assertEqual(load.call_count, 0)
+            self.assertEqual(self.cursor()["folders"][SENT]["next"], before + 1)
+            self.box.deliver("INBOX", reply(2, "Dev <dev@game2.test>", "<r2@game2.test>"))
+            self.assertEqual(self.check(), [])
+            self.assertEqual(load.call_count, 1)
+        self.assertEqual(self.state(2), "Replied")
+
+    def test_a_quiet_check_keeps_the_follow_ups_it_remembers(self):
+        self.check()
+        self.box.deliver(SENT, mail(BOX, "dev@game1.test", "bump", "Wed, 02 Dec 2026 08:00:00 +0000", "any thoughts?",
+                                    "<bump@studio.test>", "<out1@studio.test>"), True)
+        self.check()
+        self.assertEqual(self.cursor()["followups"], {"<bump@studio.test>": 1})
+        self.check()
+        self.check()        # the position trails one run behind: by now nothing is left to read
+        self.assertEqual(self.cursor()["followups"], {"<bump@studio.test>": 1})
+        self.box.deliver("INBOX", reply(1, "Dev <dev@game1.test>", "<r1@game1.test>", ref="<bump@studio.test>"))
+        self.check()
+        self.assertEqual(self.state(1), "Replied")
 
     def test_a_new_reply_is_found_by_reading_only_the_new_mail(self):
         for i in range(40):          # old traffic the quick check must never read again

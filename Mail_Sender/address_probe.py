@@ -380,10 +380,10 @@ def stop_leads(address, detail):
     with closing(pipeline._rw()) as conn:
         if pipeline._table_exists(conn, "research_campaign"):
             for strategy, lead, stage, is_to, replied in conn.execute(
-                    "SELECT strategy, id, mail_status, lower(coalesce(to_email,''))=?, "
+                    "SELECT strategy, id, mail_status, lower(trim(coalesce(to_email,'')))=?, "
                     "EXISTS (SELECT 1 FROM mail_replies r WHERE direct_id IS NOT NULL AND r.appid=-direct_id) "
-                    "FROM research_campaign WHERE (lower(to_email)=? OR lower(cc_email)=?) "
-                    "AND mail_status IN ('Accepted','Drafted','Scheduled','Sent')",
+                    "FROM research_campaign WHERE (lower(trim(to_email))=? OR lower(trim(cc_email))=?) "
+                    "AND +mail_status IN ('Accepted','Drafted','Scheduled','Sent')",
                     (address, address, address)).fetchall():
                 if stage == "Sent" and (replied or not is_to):
                     continue
@@ -398,7 +398,7 @@ def stop_leads(address, detail):
                         (reason, reason, strategy, int(lead), stage)).fetchone():
                     done.append(f"{strategy}:{lead} {what}")
             conn.execute("UPDATE research_campaign_email SET verify_result='invalid', verify_reason=?, "
-                         "verified_at=CURRENT_TIMESTAMP WHERE lower(email)=?", (reason[:200], address))
+                         "verified_at=CURRENT_TIMESTAMP WHERE lower(trim(email))=?", (reason[:200], address))
         games = [(r[0], r[1], r[2]) for r in conn.execute(
             "SELECT appid, emails, Mail_status FROM scrape_tracker WHERE Mail_status IN "
             "('Accepted','Drafted','Scheduled') AND instr(lower(emails), ?) > 0", (address,)).fetchall()]

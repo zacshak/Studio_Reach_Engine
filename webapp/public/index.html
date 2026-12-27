@@ -546,6 +546,9 @@ function queues() {
 }
 const sortName = c => (c.folder || S.names?.[c.appid] || S.issues?.[c.appid]?.game || String(c.appid)).toLowerCase();
 let Q = null;
+// When each list was last read, and the change marks it was read at (see auto refresh).
+let stateLoaded = { marks: null, at: 0 }, campLoaded = { marks: null, at: 0 }, repliesLoaded = { marks: null, at: 0 };
+let lastCheckAt = Date.now();
 const emailsOf = (appid) => ([...S.mail, ...(S.accepted || []), ...(S.scheduledGames || [])].find((m) => m.appid === appid) || {}).emails || "";
 
 function refreshError(message, background) {
@@ -580,10 +583,12 @@ async function load({ background = false } = {}) {
     }
   } else invalidateMedia();
   S = next;
+  stateLoaded = { marks: next.marks || null, at: Date.now() };
   noMail = new Set(S.noMail);
   Q = queues();
   render();
-  if (tab === "replies" && (R !== null || repliesError)) loadReplies();   // keep statuses fresh on auto-refresh
+  if (background) return;                               // the auto refresh looks after the rest itself
+  if (tab === "replies" && (R !== null || repliesError)) loadReplies();
   if (tab === "replies") loadReplyCheck();              // and whether a reply check is running
 }
 
@@ -747,6 +752,7 @@ function openTab(t, src = "all") {
   if (t === "replies") openReply = null;
   render();
   document.querySelector(".tab.on")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  if (Date.now() - lastCheckAt > 5000) autoRefresh();   // what this tab shows may have changed since the last check
 }
 function setSource(src) { source = src; detailOpen = false; armed = null; render(); }
 function setListQuery(value) { listQuery = String(value ?? ""); armed = null; render(); }
@@ -1240,7 +1246,7 @@ function paintCampStage() {
     ${acts.length ? `<div class="acts">${acts.join("")}</div>` : ""}</div>`;
 }
 // A load asked for while one is running would return the state from before a change just
-// made (an Approve click during the 45 s refresh), so it waits and then loads again.
+// made (an Approve click during a refresh), so it waits and then loads again.
 let campReload = null;
 // The leads arrive as rows of values, in the order of `fields`.
 const campRowsToLeads = ({ fields = [], rows = [] }) => rows.map((row) => {
@@ -1266,6 +1272,7 @@ async function loadCampaign() {
   try {
     const [body, ...more] = await getParts("/api/campaign");
     C = body.leads || campRowsToLeads({ fields: body.fields, rows: [body, ...more].flatMap((p) => p.rows) }); CAMPS = body.campaigns || []; campTests = body.tests || []; campTestsPaused = body.testsPaused || null; campError = ""; campVersion++;
+    campLoaded = { marks: body.marks || null, at: Date.now() };
   } catch (e) { campError = `Could not load the campaign: ${e.message}`; }
   finally { campLoading = false; render(); }
   if (campReload) {
@@ -1925,7 +1932,9 @@ async function loadReplies() {
   if (repliesLoading) return;
   repliesLoading = true;
   try {
-    R = (await getParts("/api/replies")).flatMap((p) => p.conversations || []); repliesError = "";
+    const parts = await getParts("/api/replies");
+    R = parts.flatMap((p) => p.conversations || []); repliesError = "";
+    repliesLoaded = { marks: parts[0].marks || null, at: Date.now() };
     if (replyQuery.trim()) searchMailText();
   } catch (e) { repliesError = R ? `Could not refresh the replies (${e.message}). This is the last list that loaded.` : `Could not load replies: ${e.message}`; }
   finally { repliesLoading = false; render(); }
@@ -2476,25 +2485,43 @@ document.addEventListener("keydown", (e) => {
 
 load();
 loadCampaign();   // campaign counts for Home and the review tabs
-// Campaign leads change while a verify or send run works, so they are re-read on their own timer.
-if (typeof setInterval === "function") setInterval(() => {
-  if (!campBusy && !campLoading && !armed && document.visibilityState === "visible") loadCampaign();
-}, 45000);
-
 // ---- auto refresh ----
-// Quietly reloads data every 30 s while the tab is visible, and right away when the
-// tab becomes visible again. Skipped while a write is saving, a delete is armed or a
-// dialog is open, so a card never moves under the user's click.
-const AUTO_REFRESH_MS = 30000;
-let autoRefreshing = false, lastLoadAt = Date.now();
-function autoRefreshAllowed() {
-  return !!Q && !autoRefreshing && document.visibilityState === 'visible'
+// Every 60 s while the tab is visible, and right away when it becomes visible again, the page
+// asks whether anything changed (/api/changes, a few rows) and reads a list again only if its
+// number moved. Every row read is billed: reading both lists on a timer used up a month's
+// allowance. A list is also read again after 10 minutes, for what is counted by time (mails in
+// the last 24 h). Skipped while a write is saving, a delete is armed or a dialog is open, so a
+// card never moves under the user's click.
+const AUTO_REFRESH_MS = 60000;
+const RELOAD_ANYWAY_MS = 600000;
+let autoRefreshing = false;
+function refreshSafe() {
+  return !!Q && document.visibilityState === 'visible'
     && !writeBusy && !bulkBusy && !pendingCards.size && !armed && !$("#verifyDialog")?.open;
 }
+// `loaded`: {marks, at} of the copy on screen; `now`: the current marks; `keys`: those that matter to it.
+// Marks can be missing (the server could not read them): then only the age counts.
+function listIsOld(loaded, now, keys) {
+  return Date.now() - loaded.at >= RELOAD_ANYWAY_MS
+    || (!!loaded.marks && !!now && keys.some((k) => now[k] !== loaded.marks[k]));
+}
 async function autoRefresh() {
-  if (!autoRefreshAllowed()) return;
+  if (autoRefreshing || !refreshSafe()) return;
   autoRefreshing = true;
-  try { await load({ background: true }); } finally { autoRefreshing = false; lastLoadAt = Date.now(); }
+  try {
+    const r = await fetch("/api/changes", { signal: AbortSignal.timeout(25000), cache: "no-store" });
+    const now = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(now.error || r.status);
+    if (!refreshSafe()) return;                              // a click started a write meanwhile
+    const jobs = [];
+    if (listIsOld(stateLoaded, now, ["games", "index"])) jobs.push(load({ background: true }));
+    if (tab === "replies") {
+      if (repliesError || (R !== null && listIsOld(repliesLoaded, now, ["replies"]))) jobs.push(loadReplies());
+      loadReplyCheck();                                      // whether a reply check is running (asks GitHub, not the database)
+    } else if (!campBusy && !campLoading && (campError || listIsOld(campLoaded, now, ["leads"]))) jobs.push(loadCampaign());
+    await Promise.all(jobs);
+  } catch (e) { refreshError(`Could not refresh: ${e.message}. Reload to try again. Saved actions are retained.`, true); }
+  finally { autoRefreshing = false; lastCheckAt = Date.now(); }
 }
 let autoTimer = null;
 function scheduleAutoRefresh() {
@@ -2502,7 +2529,7 @@ function scheduleAutoRefresh() {
   autoTimer = setTimeout(async () => { await autoRefresh(); scheduleAutoRefresh(); }, AUTO_REFRESH_MS);
 }
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || Date.now() - lastLoadAt <= 5000) return;
+  if (document.visibilityState !== 'visible' || Date.now() - lastCheckAt <= 5000) return;
   await autoRefresh(); scheduleAutoRefresh();
 });
 scheduleAutoRefresh();

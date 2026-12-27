@@ -4,6 +4,8 @@
 // wraps this handler; review actions update the page after server confirmation.
 //
 //   GET  /api/state   -> Home counts + all review views (1 DB round-trip + 1 R2 get)
+//   GET  /api/changes -> a number per list that moves when its data changes (changes.js); the page
+//                        polls this and reads a list again only when its number moved
 //   GET  /api/replies -> studio replies for the Replies view (newest first, with both mails,
 //                        each conversation's review record and review_state)
 //   GET  /api/address-test?email= -> history of the test mail to one address (address-tests.js)
@@ -38,6 +40,7 @@ import { markPending, RETRY_EVERY_MIN } from './mailbox.js';
 import { checkAccounts, msAuthUrl, msConnect } from './accounts.js';
 import { dailyStarts } from './daily.js';
 import { readWithSchema, listPart } from './schema.js';
+import { changes, marksFor } from './changes.js';
 import { ADDRESS_TEST_SCHEMAS, addressHistory, testsFrom, testStatements } from './address-tests.js';
 import { campaignList, campaignMail, campaignAct, withCampaignSchema } from './campaign.js';
 import { saveCampaign, importLeads, campaignTemplates, saveTemplates } from './campaigns.js';
@@ -129,37 +132,23 @@ async function updateJSON(env, key, fallback, mutate) {
 // ---- the snapshot the page renders from: Home counts + every view ----
 const HAS_EMAIL = "scrape_status IN ('seeded','scraped')";
 export const VIEW_SQL = {
-  pending: "SELECT appid FROM scrape_tracker WHERE Mail_status='Pending' ORDER BY appid",
-  passed: "SELECT appid FROM scrape_tracker WHERE Mail_status='Triaged' AND triage_decision='pass' ORDER BY appid",
-  flagged: "SELECT appid FROM scrape_tracker WHERE Mail_status='Triaged' AND triage_decision='flag' ORDER BY appid",
-  // games not yet accepted that have no usable email (badged on their cards)
-  noMail: `SELECT appid FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged') AND NOT (${HAS_EMAIL}) ORDER BY appid`,
-  // why a game's last email was dropped (failed verification or bounce), for its badge
-  issues: "SELECT appid, email_issue, game_name FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged') AND email_issue IS NOT NULL ORDER BY appid",
-  verifying: "SELECT appid FROM scrape_tracker WHERE Mail_status='Verifying' ORDER BY appid",
-  counts: `SELECT Mail_status, coalesce(triage_decision,''), ${HAS_EMAIL}, count(*) FROM scrape_tracker GROUP BY 1, 2, 3`,
+  // Every game still on its way to being sent, read once; stateGames() makes the card lists and
+  // badges from it (each list used to be its own query over the same rows).
+  games: `SELECT appid, Mail_status, triage_decision, ${HAS_EMAIL}, game_name, release_date, dev_game_count, added_at,
+    CASE WHEN Mail_status IN ('Accepted','Drafted','Scheduled') THEN emails END, email_issue, Socials_Data
+    FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Verifying','Accepted','Drafted','Scheduled') ORDER BY appid`,
+  // how many games are past that, by state
+  counts: "SELECT Mail_status, '', 1, count(*) FROM scrape_tracker WHERE Mail_status IN ('Sending','Sent','Replied','Invalid') GROUP BY Mail_status",
   // sending accounts: daily cap (rolling 24h), mails sent in the last 24h, last status from the mailer
   senders: `SELECT a.email, a.provider, a.daily_cap, a.last_status, a.last_checked_at,
     (SELECT count(*) FROM mail_send_log l WHERE l.sender=a.email AND l.sent_at >= datetime('now','-1 day'))
     FROM sender_accounts a ORDER BY a.daily_cap DESC, a.email`,
-  // Steam release date shown on each review card, next to the appid
-  releases: "SELECT appid, release_date FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Drafted','Scheduled') AND coalesce(release_date,'')<>'' ORDER BY appid",
-  // games the developer has on Steam (saved at discovery), shown next to the developer name
-  devGames: "SELECT appid, dev_game_count FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Drafted','Scheduled') AND dev_game_count IS NOT NULL ORDER BY appid",
   // sent mails that bounced as a dead address (spam/policy blocks and delays are logged as 'ignored')
   bounced: "SELECT count(DISTINCT lower(recipient)) FROM mail_bounce_log WHERE recipient<>'' AND outcome NOT IN ('ignored','error')",
-  // Accepted view: verified games waiting to be drafted, with the address the mail will go to
-  accepted: "SELECT appid, emails, added_at FROM scrape_tracker WHERE Mail_status='Accepted' ORDER BY appid",
-  // Scheduled view: approved mails waiting for the send run
-  scheduledGames: "SELECT appid, emails, added_at FROM scrape_tracker WHERE Mail_status='Scheduled' ORDER BY appid",
-  // researched studio socials (X, LinkedIn, Instagram, TikTok, Discord, Website), shown as links on cards and replies
-  socials: "SELECT appid, Socials_Data FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Drafted','Scheduled','Sent','Replied') AND coalesce(Socials_Data,'') NOT IN ('','{}') ORDER BY appid",
+  // researched studio socials (X, LinkedIn, Instagram, TikTok, Discord, Website) of games in the Replies view
+  socials: "SELECT appid, Socials_Data FROM scrape_tracker WHERE appid IN (SELECT appid FROM mail_replies WHERE appid > 0) AND coalesce(Socials_Data,'') NOT IN ('','{}')",
   // Replies tab badge: replies still unread in their mailbox (and not marked read here)
   repliesUnread: "SELECT count(DISTINCT appid) FROM mail_replies WHERE status='unread' AND coalesce(direction,'in')='in'",
-  // names for the lists: a game can be listed before its screenshots (and their manifest) exist
-  names: "SELECT appid, game_name FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Verifying','Accepted','Drafted','Scheduled') AND coalesce(game_name,'')<>'' ORDER BY appid",
-  // when each game in a card view joined the database, for the "Date added" sort
-  added: "SELECT appid, added_at FROM scrape_tracker WHERE Mail_status IN ('Pending','Triaged','Accepted','Scheduled') AND added_at IS NOT NULL ORDER BY appid",
 };
 
 // Replies view: one conversation per game, every message in order (mail_replies is filled by
@@ -228,10 +217,11 @@ export function conversations(rows, reviews = {}, today) {
 
 export async function repliesList(env, run = sql, asked = 0) {
   const part = listPart(asked, REPLY_PARTS);
+  const marks = part ? undefined : await marksFor(env, run);      // before the rows: see changes.js
   // the read alone: a CREATE TABLE here would make every tab load wait for the write lock
   const [rows, reviews] = await readWithSchema(env, run, [REVIEW_SCHEMA, DIRECT_SCHEMA], [[REPLIES_SQL, REPLY_PARTS, part], [REVIEWS_SQL, REPLY_PARTS, part]]);
   const list = conversations(replyRows(JSON.parse(rows[0]?.[0] || '[]')), reviewMap(reviews));
-  return { parts: REPLY_PARTS, conversations: list.map(({ our_body, ...conversation }) => conversation) };
+  return { parts: REPLY_PARTS, marks, conversations: list.map(({ our_body, ...conversation }) => conversation) };
 }
 const replyRows = rows => rows.map(row => Object.fromEntries(REPLY_FIELDS.map((k, i) =>
   [k, k === 'appid' ? Number(row[i]) : k === 'direction' ? (row[i] || 'in') : row[i] ?? null])));
@@ -282,51 +272,51 @@ export function homeCounts(rows) {
   return c;
 }
 
+// The rows of VIEW_SQL.games as the lists the page shows, all in appid order.
+export function stateGames(rows) {
+  const out = { pending: [], passed: [], flagged: [], noMail: [], verifying: [], releases: {}, devGames: {}, names: {},
+    added: {}, issues: {}, mail: [], accepted: [], scheduledGames: [], counts: [], socials: [] };
+  for (const [id, status, decision, hasEmail, name, release, devGames, added, emails, issue, socials] of rows || []) {
+    const appid = Number(id), waiting = status === 'Pending' || status === 'Triaged', testing = status === 'Verifying';
+    out.counts.push([status, decision ?? '', hasEmail, 1]);
+    if (name) out.names[appid] = String(name);        // a game can be listed before its screenshots exist
+    if (testing) { out.verifying.push(appid); continue; }
+    if (status === 'Pending') out.pending.push(appid);
+    if (status === 'Triaged' && decision === 'pass') out.passed.push(appid);
+    if (status === 'Triaged' && decision === 'flag') out.flagged.push(appid);
+    if (waiting && !Number(hasEmail)) out.noMail.push(appid);                 // no usable email yet: badge
+    if (waiting && issue != null) out.issues[appid] = { ...parseIssue(issue), game: name ?? null };   // why the last one was dropped
+    if (release) out.releases[appid] = String(release);
+    if (devGames != null) out.devGames[appid] = Number(devGames);             // games the developer has on Steam
+    if (added != null && status !== 'Drafted') out.added[appid] = String(added);
+    if (status === 'Drafted') out.mail.push({ appid, emails: emails || '' });
+    if (status === 'Accepted') out.accepted.push({ appid, emails: emails || '', added_at: added ?? null });
+    if (status === 'Scheduled') out.scheduledGames.push({ appid, emails: emails || '', added_at: added ?? null });
+    if (socials && socials !== '{}') out.socials.push([appid, socials]);
+  }
+  return out;
+}
+
 async function state(env) {
+  const marks = await marksFor(env, sql);             // before the lists: see changes.js
   const [index, db] = await Promise.all([
     getJSON(env, "index.json"),
     readWithSchema(env, sql, ADDRESS_TEST_SCHEMAS, [
-      [VIEW_SQL.pending], [VIEW_SQL.passed], [VIEW_SQL.flagged], [VIEW_SQL.noMail],
-      ["SELECT appid, emails FROM scrape_tracker WHERE Mail_status='Drafted' ORDER BY appid"],
-      [VIEW_SQL.counts],
-      [TRIAGE_SQL],
-      [VIEW_SQL.issues],
-      [VIEW_SQL.verifying],
-      [VIEW_SQL.senders],
-      [VIEW_SQL.releases],
-      [VIEW_SQL.devGames],
-      [VIEW_SQL.bounced],
-      [VIEW_SQL.accepted],
-      [VIEW_SQL.repliesUnread],
-      [VIEW_SQL.scheduledGames],
-      [VIEW_SQL.socials],
-      [VIEW_SQL.added],
-      [VIEW_SQL.names],
-      ...testStatements(true),
+      [VIEW_SQL.games], [VIEW_SQL.counts], [TRIAGE_SQL], [VIEW_SQL.senders], [VIEW_SQL.bounced],
+      [VIEW_SQL.repliesUnread], [VIEW_SQL.socials], ...testStatements(true),
     ]),
   ]);
-  const [pending, passed, flagged, noMail, drafted, counts, reviews, issues, verifying, senders, releases, devGames, bounced, accepted, repliesUnread, scheduledGames, socials, added, names, tests, testPause] = db;
-  const ids = rows => rows.map(r => Number(r[0]));
-  const home = { ...homeCounts(counts), bounced: Number(bounced?.[0]?.[0]) || 0 };
+  const [rows, past, reviews, senders, bounced, repliesUnread, replySocials, tests, testPause] = db;
+  const { counts, socials, ...games } = stateGames(rows);
+  const home = { ...homeCounts([...counts, ...past]), bounced: Number(bounced?.[0]?.[0]) || 0 };
   return {
     index: index || {},
+    marks,
     ...testsFrom(tests, testPause),     // test mails that are not ok yet (address-tests.js)
+    ...games,
     counts: home,
-    pending: ids(pending),
-    passed: ids(passed),
-    flagged: ids(flagged),
-    noMail: ids(noMail),
-    verifying: ids(verifying),
-    releases: Object.fromEntries((releases || []).map(([appid, date]) => [Number(appid), String(date)])),
-    devGames: Object.fromEntries((devGames || []).map(([appid, n]) => [Number(appid), Number(n)])),
-    names: Object.fromEntries((names || []).map(([appid, name]) => [Number(appid), String(name)])),
-    added: Object.fromEntries((added || []).map(([appid, at]) => [Number(appid), String(at)])),
-    issues: Object.fromEntries(issues.map(([appid, raw, game]) => [Number(appid), { ...parseIssue(raw), game: game ?? null }])),
-    mail: drafted.map((r) => ({ appid: Number(r[0]), emails: r[1] || "" })),
-    accepted: (accepted || []).map((r) => ({ appid: Number(r[0]), emails: r[1] || "", added_at: r[2] ?? null })),
     repliesUnread: Number(repliesUnread?.[0]?.[0]) || 0,
-    socials: socialsMap(socials),
-    scheduledGames: (scheduledGames || []).map((r) => ({ appid: Number(r[0]), emails: r[1] || "", added_at: r[2] ?? null })),
+    socials: socialsMap([...socials, ...replySocials]),
     triageReviews: triageSnapshot(reviews).triageReviews,
     scheduled: home.scheduled > 0,
     pendingDrafts: home.accepted > 0,
@@ -542,6 +532,7 @@ export default {
         if (req.method === 'POST' && path === '/api/workflows/runs')
           response = json(await workflowRuns(env, await req.json()));
         if (path === "/api/state") response = json(await state(env));
+        if (path === "/api/changes" && req.method === "GET") response = json(await changes(env, sql));
         if (path === "/api/replies" && req.method === "GET") response = json(await repliesList(env, sql, new URL(req.url).searchParams.get("part")));
         if (path === "/api/replies/thread" && req.method === "GET") response = json(await replyThread(env, new URL(req.url).searchParams.get("appid")));
         if (path === "/api/replies/search" && req.method === "GET") response = json(await searchReplies(env, new URL(req.url).searchParams.getAll("w")));

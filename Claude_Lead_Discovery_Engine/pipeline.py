@@ -619,6 +619,12 @@ def init_tracker():
                "ON mail_send_log(sent_at, sender)")
         create("mail_replies_appid", "CREATE INDEX IF NOT EXISTS mail_replies_appid "
                "ON mail_replies(appid)")
+        create("mail_send_log_appid", "CREATE INDEX IF NOT EXISTS mail_send_log_appid "
+               "ON mail_send_log(appid)")
+        create("mail_replies_mark_read", "CREATE INDEX IF NOT EXISTS mail_replies_mark_read "
+               "ON mail_replies(mark_read_pending) WHERE mark_read_pending=1")
+        create("direct_outreach_email", "CREATE INDEX IF NOT EXISTS direct_outreach_email "
+               "ON direct_outreach(lower(trim(email)))")
         create("scrape_tracker_status", "CREATE INDEX IF NOT EXISTS scrape_tracker_status "
                "ON scrape_tracker(Mail_status, triage_decision, scrape_status)")
         # Column order is not a contract. Preserve additive columns, indexes and triggers.
@@ -1370,6 +1376,16 @@ def stored_reply_ids():
         return conn.execute("SELECT reply_id, appid FROM mail_replies ORDER BY reply_id").fetchall()
 
 
+def used_mailboxes(mailboxes):
+    """Which of these (as {lower case}) have a stored reply-check position or have sent a mail.
+    Mail recorded another way (webapp/direct.js) is picked up by the nightly full check."""
+    _ensure()
+    with closing(_ro()) as conn:
+        return {box.lower() for box in mailboxes if box and conn.execute(
+            "SELECT 1 FROM mailbox_cursor WHERE mailbox=? UNION ALL "
+            "SELECT 1 FROM mail_send_log WHERE sender IN (?,?) LIMIT 1", (box.lower(), box, box.lower())).fetchone()}
+
+
 def mailbox_cursor(mailbox):
     """Where the last reply check stopped in this mailbox (a dict), or None."""
     _ensure()
@@ -1660,7 +1676,7 @@ def previous_mail_to(email, *, appid=None):
         if _table_exists(conn, "research_campaign"):
             row = conn.execute(
                 "SELECT studio, mail_status, sent_at FROM research_campaign "
-                "WHERE mail_status IN ('Sending','Sent','Bounced') "
+                "WHERE +mail_status IN ('Sending','Sent','Bounced') "
                 "AND (mail_status<>'Bounced' OR sent_at IS NOT NULL) "   # a bounced test mail is not a pitch
                 "AND (lower(trim(to_email))=? OR lower(trim(cc_email))=?) ORDER BY sent_at LIMIT 1",
                 (key, key)).fetchone()

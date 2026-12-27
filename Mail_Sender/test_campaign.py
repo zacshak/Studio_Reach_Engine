@@ -6,6 +6,7 @@ import unittest
 from contextlib import closing
 from unittest.mock import Mock, patch
 
+import address_probe
 import campaign
 import mailer
 
@@ -505,6 +506,50 @@ class SendSafety(CampaignCase):
             self.send(fake)
         arm.assert_called_once_with(1234, exit=True)
         disarm.assert_called_once()
+
+
+class RowsRead(CampaignCase):
+    """Turso bills every row a query scans, and these run for each mail or each address (CLAUDE.md)."""
+
+    def plans(self, work):
+        """The query plans of every campaign or bounce lookup `work` runs."""
+        out, real = [], pipeline._rw
+
+        class Spy:
+            def __init__(self):
+                self.conn = real()
+
+            def execute(self, sql, args=()):
+                if sql.lstrip().upper().startswith(("SELECT", "UPDATE")) and "scrape_tracker" not in sql:
+                    out.extend((row[-1], sql) for row in self.conn.execute(f"EXPLAIN QUERY PLAN {sql}", args).fetchall())
+                return self.conn.execute(sql, args)
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+        with patch.object(pipeline, "_rw", Spy), patch.object(pipeline, "_ro", Spy):
+            work()
+        self.assertTrue(out)
+        return out
+
+    def test_lookups_for_one_mail_or_one_address_never_read_a_whole_table(self):
+        self.scheduled(1, "amy@x.co")
+        lead = campaign.scheduled_leads()[0]
+
+        def work():
+            campaign.scheduled_leads()
+            campaign.sending_now()
+            campaign.verifying_leads()
+            pipeline.previous_mail_to("amy@x.co", appid=1)
+            self.assertTrue(campaign.claim(lead, token="t", message_id="<m@x>", sender="a@x.co"))
+            campaign.mark_sent("strategy18", 1, token="t")
+            address_probe.stop_leads("bob@x.co", "550")
+            self.assertEqual(campaign.apply_bounce(" Amy@X.co ", "550"), ["strategy18:1"])
+        for step, sql in self.plans(work):
+            if "sqlite_master" in sql or "campaigns" in step:      # a few rows each
+                continue
+            self.assertNotRegex(step, r"^SCAN (?!r\b|\d)", sql)
+        self.assertEqual(self.row(1, "mail_status")[0], "Bounced")
 
 
 class Bounce(CampaignCase):

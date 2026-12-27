@@ -8,6 +8,8 @@ Two ways to read a mailbox, one way to decide what is a reply:
       mailboxes (app passwords, Microsoft) through the UIDs of INBOX, Spam/Junk and Sent.
       A mailbox without a usable position (first run, expired history, renumbered folder) is
       read like the full check, once.
+      The list of mails we follow is large, and the database bills every row read, so it is
+      loaded only once a mailbox turns out to hold something that could belong to one.
 
   full (--full, nightly, review-mails.yml after the bounce scan)
       Every message of the scan window (replies.SCAN_WINDOW_DAYS) is read again, whatever the
@@ -94,6 +96,37 @@ def load_threads(mailer, mailboxes, legacy):
     return groups
 
 
+class Book:
+    """What is known about the mail we sent, read from the database when first needed and once
+    per run. threads: load_threads; starts: pipeline.send_starts; stored: {key: {reply ids}}."""
+
+    def __init__(self, mailer, mailboxes, legacy):
+        self._mailer, self._mailboxes, self._legacy = mailer, mailboxes, legacy
+        self._loaded = None
+
+    @property
+    def loaded(self):
+        return self._loaded is not None
+
+    def _load(self):
+        if self._loaded is None:
+            groups = load_threads(self._mailer, self._mailboxes, self._legacy)
+            starts, stored = {}, {}
+            if groups:
+                starts = pipeline.send_starts()
+                for reply_id, key in pipeline.stored_reply_ids():
+                    stored.setdefault(int(key), set()).add(reply_id)
+            self._loaded = groups, starts, stored
+        return self._loaded
+
+    groups = property(lambda self: self._load()[0])
+    starts = property(lambda self: self._load()[1])
+    stored = property(lambda self: self._load()[2])
+
+    def threads(self, mailbox):
+        return self.groups.get(mailbox.lower(), [])
+
+
 def window_start(threads, today=None):
     """The moment the scan window opens: a day before the oldest send, but no further back
     than replies.SCAN_WINDOW_DAYS. The same window replies.earliest gives IMAP."""
@@ -105,7 +138,7 @@ def window_start(threads, today=None):
 
 
 # -- reading a mailbox ---------------------------------------------------------------------
-def _gmail_batch(account, cursor, full, threads, log):
+def _gmail_batch(account, cursor, full, book, log):
     box = account.email
     if not full and cursor and cursor.get("history"):
         try:      # from the position before last: the previous check's mail is read once more
@@ -118,6 +151,9 @@ def _gmail_batch(account, cursor, full, threads, log):
             changed = [meta[i][0] for i in relabelled if i in meta]
             position = {"history": latest, "from": cursor["history"]}
             return Batch(inbound, sent, changed, position, "new", None, None)
+    threads = book.threads(box)
+    if not threads:
+        return None
     position = {"history": gmail_api.history_id(box)}     # taken before the mail is listed
     since = int(window_start(threads).timestamp())
     ids = [m["id"] for m in gmail_api.list_ids(box, f"-in:drafts after:{since}", limit=100000, spam=True)]
@@ -137,7 +173,7 @@ def _split_gmail(ids, meta):
     return inbound, sent
 
 
-def _imap_batch(imap, account, cursor, full, threads, mailer, log):
+def _imap_batch(imap, account, cursor, full, book, mailer, log):
     folders = replies.reply_folders(imap)
     if imap.select(folders[0], readonly=True)[0] != "OK":
         raise RuntimeError(f"cannot open {folders[0]} of {account.email}")
@@ -170,6 +206,9 @@ def _imap_batch(imap, account, cursor, full, threads, mailer, log):
         return Batch(inbound, sent, [], position, "new", None, None)
     if not full and cursor and old:
         log(f"  {account.email}: a folder was renumbered or added; reading the whole window")
+    threads = book.threads(account.email)
+    if not threads:
+        return None
     window = replies.earliest([t.started_at for t in threads], mailer._imap_since)
     index = replies.header_index(imap, folders, window, strict=True)
     sent_index = replies.header_index(imap, [sent_folder], window, strict=True)
@@ -178,7 +217,22 @@ def _imap_batch(imap, account, cursor, full, threads, mailer, log):
 
 
 # -- deciding and storing ------------------------------------------------------------------
-def _process(mailer, account, threads, starts, stored, cursor, batch, imap, log):
+def _quiet(batch):
+    """True if nothing in this batch can belong to a conversation: no mail came in, no read flag
+    changed, and what we sent answers nothing (a new pitch names no earlier message)."""
+    return (batch.mode == "new" and not batch.inbound and not batch.changed
+            and not any(replies._refs(replies._header(headers)) for _locator, headers in batch.sent))
+
+
+def _process(mailer, account, book, cursor, batch, imap, log):
+    if batch is None:         # never read before, and no mail of ours to follow in it
+        return dict(mode="none", read=0, replied=0, conversations=0, saved=0)
+    if _quiet(batch):
+        state = dict(batch.position)
+        state["followups"] = (cursor or {}).get("followups") or {}
+        pipeline.set_mailbox_cursor(account.email, state)
+        return dict(mode=batch.mode, read=len(batch.sent), replied=0, conversations=0, saved=0)
+    threads, starts, stored = book.threads(account.email), book.starts, book.stored
     by_key = {t.key: t for t in threads}
     by_addr = {}
     for t in threads:
@@ -291,21 +345,23 @@ def _answered(headers, known, by_key, by_addr, matches, mailer):
     return hits
 
 
-def check_mailbox(mailer, account, threads, starts, stored, full=False, log=None):
+def check_mailbox(mailer, account, book, full=False, log=None):
     """Read one mailbox and store what it holds. Returns the counts for the log."""
     log = log or _say
     cursor = pipeline.mailbox_cursor(account.email)
+    if cursor is None and not book.threads(account.email):      # nothing to look for: not opened
+        return _process(mailer, account, book, cursor, None, None, log)
     if account.gmail:
-        batch = _gmail_batch(account, cursor, full, threads, log)
-        return _process(mailer, account, threads, starts, stored, cursor, batch, None, log)
+        batch = _gmail_batch(account, cursor, full, book, log)
+        return _process(mailer, account, book, cursor, batch, None, log)
     try:
         imap = mailer._imap_connect(account.imap or mailer.IMAP_HOST)
     except OSError as exc:      # already retried by _imap_connect; not tried a second round
         raise Unreachable(f"cannot connect: {exc}") from None
     try:
         account.imap_login(imap)
-        batch = _imap_batch(imap, account, cursor, full, threads, mailer, log)
-        return _process(mailer, account, threads, starts, stored, cursor, batch, imap, log)
+        batch = _imap_batch(imap, account, cursor, full, book, mailer, log)
+        return _process(mailer, account, book, cursor, batch, imap, log)
     finally:
         with suppress(Exception):
             imap.logout()
@@ -327,24 +383,25 @@ def run(mailer, full=False, failed=None, log=None, sleep=time.sleep):
     legacy = os.environ.get("GMAIL_USER", "").strip()
     _senders, mailboxes = mailer.load_accounts()
     by_email = {m.email.lower(): m for m in mailboxes}
-    groups = load_threads(mailer, mailboxes, legacy)
-    if not groups:
+    book = Book(mailer, mailboxes, legacy)
+    if full:
+        boxes = list(book.groups)
+    else:      # the mailboxes read before, and those that have sent a mail since
+        used = pipeline.used_mailboxes([m.email for m in mailboxes])
+        boxes = [box for box in by_email if box in used]
+    if not boxes:
         log("no sent mail with retained reply evidence to check.")
         return failed
-    starts = pipeline.send_starts()
-    stored = {}
-    for reply_id, key in pipeline.stored_reply_ids():
-        stored.setdefault(int(key), set()).add(reply_id)
     totals = dict(read=0, replied=0, conversations=0, saved=0)
-    for mailbox, threads in groups.items():
+    for mailbox in boxes:
         account = by_email.get(mailbox)
         if account is None:
-            log(f"WARN: {len(threads)} sent mail(s) from {mailbox or '(unknown)'} not checked: "
+            log(f"WARN: {len(book.threads(mailbox))} sent mail(s) from {mailbox or '(unknown)'} not checked: "
                 "no access to that mailbox")
             continue
         for attempt in range(2):
             try:
-                stats = check_mailbox(mailer, account, threads, starts, stored, full, log)
+                stats = check_mailbox(mailer, account, book, full, log)
             except Exception as exc:
                 with suppress(Exception):      # a dropped database connection is reset either way
                     pipeline.reconnect()
@@ -355,8 +412,8 @@ def run(mailer, full=False, failed=None, log=None, sleep=time.sleep):
                     log(f"RETRY reply check for {account.email} [{account.backend}]: {exc}")
                     sleep(RETRY_SECONDS)
                     continue
-                log(f"WARN: reply scan failed for {account.email} [{account.backend}] "
-                    f"({len(threads)} lead(s) not checked): {exc}")
+                left = f" ({len(book.threads(mailbox))} lead(s) not checked)" if book.loaded else ""
+                log(f"WARN: reply scan failed for {account.email} [{account.backend}]{left}: {exc}")
                 failed.append((account.email, "reply scan"))
                 break
             else:
@@ -367,8 +424,8 @@ def run(mailer, full=False, failed=None, log=None, sleep=time.sleep):
                     log(f"  {account.email} [{account.backend}]: {what}, {stats['read']} message(s) "
                         f"read, {stats['conversations']} conversation(s) updated")
                 break
-    count = sum(len(threads) for threads in groups.values())
-    log(f"checked {count} sent mail(s) in {len(groups)} mailbox(es), {totals['read']} message(s) read: "
+    count = f"{sum(map(len, book.groups.values()))} sent mail(s) in " if book.loaded else ""
+    log(f"checked {count}{len(boxes)} mailbox(es), {totals['read']} message(s) read: "
         f"{totals['replied']} replied -> marked 'Replied'.")
     log(f"replies view: {totals['saved']} reply message(s) stored")
     return failed
