@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   kimchi:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright 1.60 has no Chromium for ubuntu-latest (26.04)
     timeout-minutes: 75          # job ceiling; the agent step below has its own 60-min cap
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

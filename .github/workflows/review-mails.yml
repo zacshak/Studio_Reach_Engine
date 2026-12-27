@@ -21,7 +21,7 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
-    timeout-minutes: 45   # bounces ~4 min, then the whole-window reply check (minutes, not tens of minutes)
+    timeout-minutes: 120  # 35-50 min with 14 mailboxes and 4,000 sent mails (45 cut it off on 5 of 14 days)
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0

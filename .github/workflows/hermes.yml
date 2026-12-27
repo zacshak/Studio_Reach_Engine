@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   hermes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # Playwright 1.60 has no Chromium for ubuntu-latest (26.04)
     timeout-minutes: 350         # safety ceiling, not runtime — a big backlog with a
                                  # rate-limited free key can wait; most runs finish fast.
     steps:
