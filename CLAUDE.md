@@ -37,3 +37,16 @@ Rules:
    `LIMIT`; do not repeat full reads, and never poll the database in a loop.
 6. The reply check loads the list of sent mails (about 18,000 rows) only when a mailbox holds
    something new (`Mail_Sender/reply_watch.py`, `Book`). Keep it that way.
+
+## "Did we already mail them?": check every mailbox, every time
+
+The owner has said this more than once. Before saying that a game or studio was never mailed:
+
+1. **Search the real Sent folder of all 14 sending mailboxes**, never only some of them. The 8 Google
+   Workspace ones open with the service account. The other 6 (2 zacgamedev, 2 xrevise, 2 Gmail) open
+   through **Composio**, which the owner connected for this (Gmail and Outlook).
+2. **`mail_send_log` is not proof.** It starts on 11 November 2026; the Gmail mailboxes hold mails
+   from months before that.
+3. Look for the exact address (To and Cc), the studio's own domain and the game's name, with "Demo" and
+   "Playtest" left out. Look for other games of the same studio too.
+4. If one mailbox cannot be read, name it. Do not call the check complete.
