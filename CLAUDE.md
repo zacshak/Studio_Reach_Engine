@@ -50,3 +50,13 @@ The owner has said this more than once. Before saying that a game or studio was 
 3. Look for the exact address (To and Cc), the studio's own domain and the game's name, with "Demo" and
    "Playtest" left out. Look for other games of the same studio too.
 4. If one mailbox cannot be read, name it. Do not call the check complete.
+
+## Never contact: Froglet
+
+Owner's rule, no exceptions: **never** mail, reply to, pitch, test-mail or apply to **Froglet**
+(Froglet Inc. / Froglet Games, `froglet.games`, the game *Cosmic Shore*), or anyone who works there.
+
+- Never add them as a lead or a game. If an import or a search brings them up, drop them and tell the owner.
+- The database also refuses them: the triggers named `never_contact_*`. Never remove or work around
+  these. If a table they are on is rebuilt, or the database is moved, create them again and test them.
+- Mails sent outside the pipeline (Composio, Gmail, a job site) do not pass those triggers: check by hand.
