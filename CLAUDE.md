@@ -51,10 +51,16 @@ The owner has said this more than once. Before saying that a game or studio was 
    "Playtest" left out. Look for other games of the same studio too.
 4. If one mailbox cannot be read, name it. Do not call the check complete.
 
-## Never contact: Froglet
+## Never contact list
 
-Owner's rule, no exceptions: **never** mail, reply to, pitch, test-mail or apply to **Froglet**
-(Froglet Inc. / Froglet Games, `froglet.games`, the game *Cosmic Shore*), or anyone who works there.
+Owner's rule, no exceptions: **never** mail, reply to, pitch, test-mail or apply to these, or anyone
+who works there:
+
+- **Froglet** (Froglet Inc. / Froglet Games, `froglet.games`, the game *Cosmic Shore*)
+- **Ayelet Studio** (Ayelet Labs, Ayelet Technology, `ayelet.studio`, the game *Son of Thanjai*)
+- **Madras Mind Works** (Madras MindWorks, `madrasmindworks.com`, `madrasmindworks.in`)
+
+How it is kept:
 
 - Never add them as a lead or a game. If an import or a search brings them up, drop them and tell the owner.
 - The database also refuses them: the triggers named `never_contact_*`. Never remove or work around
